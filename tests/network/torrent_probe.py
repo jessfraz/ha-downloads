@@ -195,8 +195,10 @@ def completed_and_stopped(item: dict[str, object]) -> bool:
     return current is not None and current["percentDone"] == 1 and current["status"] == 0
 
 
-def wait_completed(item: dict[str, object], require_peer: bool = False) -> str | None:
-    deadline = time.monotonic() + 90
+def wait_completed(
+    item: dict[str, object], require_peer: bool = False, *, timeout: int = 90
+) -> str | None:
+    deadline = time.monotonic() + timeout
     peer_address = None
     while True:
         current = next(row for row in torrents() if row["hashString"] == item["hash"])
@@ -206,7 +208,26 @@ def wait_completed(item: dict[str, object], require_peer: bool = False) -> str |
         if current["percentDone"] == 1 and current["status"] == 0:
             break
         if time.monotonic() > deadline:
-            raise AssertionError("Native torrent failed to download and stop: " + str(torrents()))
+            rows = rpc(
+                "torrent-get", {"ids": [item["hash"]], "fields": ["trackerStats"]}
+            )["torrents"]
+            trackers = [
+                {
+                    key: tracker.get(key)
+                    for key in (
+                        "announceState",
+                        "lastAnnounceSucceeded",
+                        "lastAnnounceTimedOut",
+                        "lastAnnounceTime",
+                        "nextAnnounceTime",
+                    )
+                }
+                for row in rows
+                for tracker in row["trackerStats"]
+            ]
+            raise AssertionError(
+                f"Native torrent failed to download and stop: {current}; tracker stats: {trackers}"
+            )
         time.sleep(0.5)
     target = Path("/media/downloads/torrents") / item["name"]
     assert target.read_bytes() == PAYLOAD, "Transmission imported corrupt fixture payload"
@@ -256,7 +277,9 @@ def outage(nonce: str) -> None:
 def verify(restarted: bool) -> None:
     state = json.loads(STATE.read_text())
     no_seeding()
-    wait_completed(state["outage_ipv4"])
+    # Transmission can wait six minutes after two failed tracker announces.
+    # Leave the queue untouched and let the same transfer retry through the VPN.
+    wait_completed(state["outage_ipv4"], timeout=90 if restarted else 7 * 60)
     assert completed_and_stopped(state["initial"]), torrents()
     if restarted:
         manager_handshake(stale_session=state["rpc_session"])
