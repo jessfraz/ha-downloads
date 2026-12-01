@@ -32,10 +32,14 @@ os.chmod(TEMP, 0o700)
 
 
 def run(
-    *args: str, check: bool = True, capture: bool = True, cwd: Path | None = None
+    *args: str,
+    check: bool = True,
+    capture: bool = True,
+    cwd: Path | None = None,
+    timeout: int = 300,
 ) -> subprocess.CompletedProcess[str]:
     result = subprocess.run(
-        args, check=False, capture_output=capture, text=True, timeout=300, cwd=cwd
+        args, check=False, capture_output=capture, text=True, timeout=timeout, cwd=cwd
     )
     if check and result.returncode:
         if capture:
@@ -564,7 +568,16 @@ print(json.dumps(addresses))
     start_vpn(server)
     wait(lambda: is_state(app, "ready"), "VPN reconnects without resuming queue")
     assert app_health(app) == 200
-    execute(app, "/opt/venv/bin/python", "/fixture/torrent_probe.py", "recover")
+    # Keep Docker exec alive for the recovery probe's seven-minute deadline.
+    run(
+        "docker",
+        "exec",
+        app,
+        "/opt/venv/bin/python",
+        "/fixture/torrent_probe.py",
+        "recover",
+        timeout=450,
+    )
     assert (
         json.loads(execute(app, "/opt/venv/bin/python", "-c", torrent_pids).stdout)
         == original_torrent
