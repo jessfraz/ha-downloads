@@ -8,6 +8,29 @@ from urllib.parse import urlsplit
 
 WEB_ROOT = Path(__file__).resolve().parents[1] / "web"
 INGRESS = "/api/hassio_ingress/browser-test/"
+PANEL = "/app/fixture_downloads"
+PANEL_HTML = f"""<!doctype html>
+<iframe title="Downloads" src="{INGRESS}"></iframe>
+<script>
+const frame = document.querySelector("iframe");
+function properties() {{
+  frame.contentWindow.postMessage({{
+    type: "home-assistant/properties",
+    route: {{prefix: "{PANEL}", path: location.pathname.slice("{PANEL}".length) || "/"}}
+  }}, location.origin);
+}}
+addEventListener("message", event => {{
+  if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
+  const {{type, path, options}} = event.data;
+  if (type === "home-assistant/navigate") {{
+    const previous = history.state || {{}};
+    history[options.replace ? "replaceState" : "pushState"]({{...previous, ...options.data}}, "", path);
+  }}
+  if (type === "home-assistant/navigate" || type === "home-assistant/subscribe-properties") properties();
+}});
+addEventListener("popstate", properties);
+</script>""".encode()
+
 
 
 def ui_root() -> Path:
@@ -40,11 +63,14 @@ ASSETS = {
 class FixtureHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         path = urlsplit(self.path).path
-        if not path.startswith(INGRESS):
+        relative = path.removeprefix(INGRESS)
+        if path == PANEL or path.startswith(PANEL + "/"):
+            content = PANEL_HTML
+            content_type = "text/html; charset=utf-8"
+        elif not path.startswith(INGRESS):
             self.send_error(404)
             return
-        relative = path.removeprefix(INGRESS)
-        if relative == "theme-host/":
+        elif relative == "theme-host/":
             content = (
                 b"<!doctype html><html lang='en' style='color-scheme:dark;"
                 b"--primary-background-color:#121b24;--card-background-color:#1a2632;"

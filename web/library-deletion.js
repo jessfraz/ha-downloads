@@ -28,19 +28,23 @@ function selectedIdentity(media) {
 function identityKey(media) {
   return `${media.kind}:${media.tmdb_id ?? media.tvdb_id}`;
 }
-function checkedRecord(value, media) {
+function checkedRecord(value, media, expectedId) {
   if (!value?.identity || identityKey(value.identity) !== identityKey(media) || !idPattern.test(value.id)
-    || !states.includes(value.state) || typeof value.title !== "string" || typeof value.folder_name !== "string"
+    || (expectedId && value.id !== expectedId) || !states.includes(value.state) || typeof value.title !== "string" || typeof value.folder_name !== "string"
     || typeof value.folder_present !== "boolean") {
     throw new Error("Unrecognized deletion receipt");
   }
   return value;
 }
 
-export function createLibraryDeletion({ api, onLibraryChanged }) {
+function removedFromManager(state) {
+  return ["checking_exclusion", "checking_plex", "complete"].includes(state);
+}
+
+export function createLibraryDeletion({ api, onChange }) {
   const receipts = new Map();
   const dialog = element("dialog", "", "media-dialog library-deletion-dialog");
-  const title = element("h2", "Delete from library");
+  const title = element("h2");
   title.id = "library-deletion-heading";
   const detail = element("p");
   const folder = element("p", "", "library-deletion-folder");
@@ -50,125 +54,184 @@ export function createLibraryDeletion({ api, onLibraryChanged }) {
   const actions = element("div", "", "library-deletion-actions");
   const cancel = textButton("Cancel", "media-dialog-close", () => dialog.close());
   cancel.autofocus = true;
-  const confirm = textButton("Delete from library", "library-delete-button", apply);
-  actions.append(cancel, confirm);
+  const confirm = textButton("Delete from library", "library-delete-button", confirmDeletion);
+  const refresh = textButton("Refresh status", "media-dialog-close", checkStatus);
+  const restart = textButton("Review again", "media-dialog-close", preview);
+  actions.append(cancel, restart, refresh, confirm);
   dialog.append(title, detail, folder, explanation, status, actions);
   dialog.setAttribute("aria-labelledby", title.id);
   document.body.append(dialog);
 
-  let media = null;
-  let review = null;
+  let media;
+  let review;
+  let checking = false;
+  let reviewedOnServer = false;
   let busy = false;
-  let checkOnly = false;
-  let opener = null;
+  let opener;
 
   function setBusy(value) {
     busy = value;
     cancel.disabled = value;
-    setButtonBusy(confirm, value, !review || ["complete", "rejected"].includes(review.state));
+    for (const control of [confirm, refresh, restart]) setButtonBusy(control, value);
   }
   function render() {
+    const manager = media.kind === "series" ? "Sonarr" : "Radarr";
+    const terminal = review?.state === "complete" || review?.state === "rejected";
+    title.textContent = checking ? "Deletion status" : "Delete from library";
     detail.textContent = review ? [review.title, review.year || null].filter(Boolean).join(" · ") : media.title;
     folder.textContent = review?.folder_present ? `Folder: ${review.folder_name}` : "";
-    status.textContent = "";
-    confirm.hidden = !review || ["complete", "rejected"].includes(review.state);
-    cancel.textContent = review?.state === "reviewed" ? "Cancel" : "Close";
-    const series = media.kind === "series";
+    confirm.hidden = checking || review?.state !== "reviewed";
+    refresh.hidden = !checking || !review || terminal;
+    restart.hidden = !checking || review?.state !== "reviewed" || !reviewedOnServer;
+    cancel.textContent = checking ? "Close" : "Cancel";
     switch (review?.state) {
       case "reviewed":
-        explanation.textContent = review.folder_present
-          ? `Delete ${series ? "all seasons, episodes" : "the movie"}, subtitles, and the title’s folder. Downloads will block future automatic requests for this title.`
-          : "Remove this title and block automatic reacquisition. This title has no library folder yet.";
-        confirm.textContent = checkOnly ? "Check deletion status" : "Delete from library";
+        if (checking) {
+          explanation.textContent = reviewedOnServer ? "No deletion is recorded yet. Refresh the status or start a new review." : "Waiting for Downloads to verify the original deletion.";
+        } else {
+          const files = media.kind === "series" ? "All seasons, episodes, subtitles, and the title’s folder will be deleted." : "The movie files, subtitles, and the title’s folder will be deleted.";
+          explanation.textContent = `Remove this title from ${manager} and Plex. ${review.folder_present ? files : "This title has no library folder."} You can request it again later.`;
+        }
         break;
       case "checking_native":
-        explanation.textContent = "Deletion was started. The media manager, folder removal, and import exclusion are still being checked.";
-        confirm.textContent = "Check deletion status";
+        explanation.textContent = `Waiting for ${manager} to verify removal of this title.`;
         break;
       case "checking_storage":
-        explanation.textContent = `${series ? "Sonarr" : "Radarr"} removed the title. Its library folder is still present. Check the manager’s storage access and file deletion log, then check again.`;
-        confirm.textContent = "Check folder status";
+        explanation.textContent = `${manager} removed the title. Its library folder is still present. Check storage access and the file deletion log in ${manager}.`;
         break;
       case "checking_exclusion":
-        explanation.textContent = "The title and folder are gone. Verify the title in the media manager’s import-list exclusions, then check again.";
-        confirm.textContent = "Check import exclusion";
-        break;
       case "checking_plex":
-        explanation.textContent = "The title and folder are gone, and automatic reacquisition is blocked. Plex removal is still being checked.";
-        confirm.textContent = "Check Plex status";
+        explanation.textContent = `${manager} has removed the title and its folder is gone. Waiting for Plex to verify removal. You can request this title again.`;
         break;
       case "complete":
-        explanation.textContent = "The title was removed from the library and Plex. Automatic reacquisition is blocked.";
+        explanation.textContent = `This title was removed from ${manager} and Plex. Its library files are gone. You can request it again.`;
         break;
       case "rejected":
-        explanation.textContent = `${series ? "Sonarr" : "Radarr"} could not accept the deletion. Review the title again when the manager is available.`;
+        explanation.textContent = `${manager} could not accept the deletion. Review the title again when the manager is available.`;
         break;
       default:
         explanation.textContent = "Checking the title and its library folder…";
     }
-    confirm.classList.toggle("library-delete-button", review?.state === "reviewed" && !checkOnly);
-    confirm.classList.toggle("media-dialog-close", review?.state !== "reviewed" || checkOnly);
-    setBusy(false);
   }
-  async function open(selected, trigger) {
-    media = selected;
-    opener = trigger;
-    review = receipts.get(identityKey(media)) || null;
-    checkOnly = review !== null;
+  function remember(record) {
+    const key = identityKey(media);
+    const prior = receipts.get(key);
+    review = record;
+    if (record.state === "rejected") receipts.delete(key);
+    else receipts.set(key, { review: record, upstreamId: prior?.upstreamId ?? media.library.upstream_id, observedAbsent: prior?.observedAbsent ?? false });
+    onChange(media, removedFromManager(record.state) && !removedFromManager(prior?.review.state));
+  }
+  async function preview() {
+    if (busy) return;
+    checking = false;
+    reviewedOnServer = false;
+    review = null;
+    status.textContent = "";
     render();
-    dialog.showModal();
-    cancel.focus();
-    if (review) return;
     setBusy(true);
     try {
-      review = checkedRecord(await api("library-deletions/preview", { method: "POST", body: selectedIdentity(media) }), media);
+      review = checkedRecord(await api("library-deletions/preview", {method: "POST", body: selectedIdentity(media)}), media);
+      checking = review.state !== "reviewed";
+      if (checking) remember(review);
+      else receipts.delete(identityKey(media));
       render();
     } catch (error) {
       explanation.textContent = "";
       status.textContent = messages[error.code] || "The title could not be reviewed for deletion.";
+    } finally {
       setBusy(false);
+      cancel.focus();
     }
-    cancel.focus();
   }
-  async function apply() {
-    if (!review || busy) return;
-    checkOnly = true;
-    receipts.set(identityKey(media), review);
+  async function checkStatus() {
+    if (busy || !checking || !review) return;
     setBusy(true);
-    status.textContent = "Checking deletion…";
+    reviewedOnServer = false;
+    status.textContent = "Checking deletion status…";
     try {
-      review = checkedRecord(await api(`library-deletions/confirm/${review.id}`, { method: "POST" }), media);
-      if (review.state === "rejected") receipts.delete(identityKey(media));
-      else receipts.set(identityKey(media), review);
-      if (review.state === "checking_plex" || review.state === "complete") onLibraryChanged(media);
-      render();
+      remember(checkedRecord(await api(`library-deletions/status/${review.id}`), media, review.id));
+      reviewedOnServer = review.state === "reviewed";
+      status.textContent = "";
     } catch (error) {
-      const changed = error.code === "library_review_changed" || error.code === "library_download_active";
-      if (changed) receipts.delete(identityKey(media));
+      status.textContent = messages[error.code] || "The deletion status is unavailable. Refresh when Downloads is reachable.";
+    } finally {
       render();
-      confirm.hidden = changed;
-      status.textContent = messages[error.code] || "The result could not be verified. Check this deletion again.";
+      setBusy(false);
+      cancel.focus();
     }
+  }
+  async function confirmDeletion() {
+    if (busy || checking || review?.state !== "reviewed") return;
+    checking = true;
+    remember(review);
+    render();
+    setBusy(true);
+    status.textContent = "Deleting from library…";
+    try {
+      remember(checkedRecord(await api(`library-deletions/confirm/${review.id}`, { method: "POST" }), media, review.id));
+      status.textContent = "";
+    } catch (error) {
+      if (error.code === "library_review_changed" || error.code === "library_download_active") {
+        receipts.delete(identityKey(media));
+        review = null;
+        onChange(media, false);
+        status.textContent = messages[error.code];
+      } else {
+        // A lost response can leave the original request in flight. Only read its receipt.
+        setBusy(false);
+        await checkStatus();
+        return;
+      }
+    }
+    render();
+    if (!review) explanation.textContent = "";
+    setBusy(false);
     cancel.focus();
   }
-  dialog.addEventListener("cancel", (event) => { if (busy) event.preventDefault(); });
+  function open(selected, trigger) {
+    if (dialog.open) return;
+    media = selected;
+    opener = trigger;
+    reviewedOnServer = false;
+    review = receipts.get(identityKey(media))?.review;
+    checking = Boolean(review);
+    status.textContent = "";
+    render();
+    dialog.showModal();
+    cancel.focus();
+    if (checking) void checkStatus();
+    else void preview();
+  }
+  dialog.addEventListener("cancel", event => { if (busy) event.preventDefault(); });
   dismissOnBackdrop(dialog, () => { if (!busy) dialog.close(); });
   dialog.addEventListener("close", () => {
-    if (opener?.isConnected) opener.focus();
-    else document.getElementById("media-detail-title")?.focus({ preventScroll: true });
+    const target = opener?.isConnected ? opener : document.getElementById("review-library-deletion") || document.getElementById("media-detail-title");
+    target?.focus({preventScroll: true});
   });
 
   return {
+    wasRemoved(media) {
+      return media.library.state === "not_added" && removedFromManager(receipts.get(identityKey(media))?.review.state);
+    },
     action(media, canAdminister, isFresh) {
       if (!canAdminister || !media) return null;
-      const receipt = receipts.get(identityKey(media));
-      if (!receipt && (!isFresh || media.library.state !== "managed")) return null;
+      const key = identityKey(media);
+      let prior = receipts.get(key);
+      if (prior && isFresh) {
+        if (media.library.state === "not_added") prior.observedAbsent = true;
+        else if (prior.observedAbsent || prior.upstreamId !== media.library.upstream_id) {
+          // The manager has a new copy. Its deletion needs its own review.
+          receipts.delete(key);
+          prior = null;
+        }
+      }
+      if (!prior && (!isFresh || media.library.state !== "managed")) return null;
       const section = element("section", "", "library-deletion-section");
-      if (receipt?.state === "complete") {
+      if (prior?.review.state === "complete") {
         section.append(element("p", "Removed from library and Plex."));
         return section;
       }
-      const trigger = textButton(receipt ? "Check library deletion" : "Delete from library", "media-link library-delete-link", () => void open(media, trigger));
+      const trigger = textButton(prior ? "Check deletion status" : "Delete from library", prior ? "media-link" : "library-delete-button", () => open(media, trigger));
       trigger.id = "review-library-deletion";
       section.append(trigger);
       return section;

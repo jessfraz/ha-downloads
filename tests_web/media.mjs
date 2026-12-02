@@ -85,8 +85,9 @@ async function panel(t, options = {}) {
     if (value === undefined) return route.fulfill({ status: 404, json: { error_code: "not_found", message: "Not found" } });
     return route.fulfill({ json: value });
   });
-  await page.goto(base + (options.embedded ? "theme-host/?panel=downloads" : "") + (options.hash || ""));
-  const app = options.embedded ? page.frameLocator("iframe") : page;
+  const startUrl = options.hosted ? new URL("/app/fixture_downloads", base).href : base;
+  await page.goto(startUrl + (options.embedded ? "theme-host/?panel=downloads" : "") + (options.hash || ""));
+  const app = options.embedded || options.hosted ? page.frameLocator("iframe") : page;
   await app.locator("#stack-health-label").filter({ hasText: "Download stack healthy" }).waitFor({ state: "attached" }); return { page, fixture, app };
 }
 async function closeDetails(page) {
@@ -104,9 +105,9 @@ async function find(page, query, title) {
   await page.getByRole("searchbox", { name: "Search movies and TV" }).fill(query); await page.clock.runFor(301);
   await page.getByRole("button", { name: title }).click();
 }
-async function capture(page, name) {
+async function capture(page, name, fullPage = true) {
   if (!process.env.SCREENSHOT_DIR) return;
-  await mkdir(process.env.SCREENSHOT_DIR, { recursive: true }); await page.screenshot({ path: resolve(process.env.SCREENSHOT_DIR, name), fullPage: true });
+  await mkdir(process.env.SCREENSHOT_DIR, { recursive: true }); await page.screenshot({ path: resolve(process.env.SCREENSHOT_DIR, name), fullPage });
 }
 test("search requests a movie through the typed API using parent-app settings and local artwork", async (t) => {
   const { page, fixture } = await panel(t);
@@ -572,12 +573,12 @@ test('Activity details show native release, progress, source and import facts wi
   await capture(page, 'downloads-activity-download-modal.png');
 });
 
-test('URL restores query, filter and open title across reload, Back and Forward without polling history entries', async (t) => {
+test('URL restores media kind and title across reload, Back and Forward without retaining search text', async (t) => {
   const { page, fixture } = await panel(t);
   await page.getByRole('button', { name: 'Movies', exact: true }).click();
   await find(page, 'Primer', 'Primer, 2004, movie');
   await page.getByRole('button', { name: 'Request movie', exact: true }).waitFor();
-  const hash = '#/search/title/movie/14337?q=Primer&kind=movie';
+  const hash = '#/search/kind/movie/title/movie/14337';
   assert.equal(new URL(page.url()).hash, hash);
   const length = await page.evaluate(() => history.length);
   await page.clock.runFor(15001); await refreshDetails(page);
@@ -587,8 +588,8 @@ test('URL restores query, filter and open title across reload, Back and Forward 
   await page.reload(); await page.getByRole('dialog', { name: 'Primer', exact: true }).waitFor();
   assert.equal(new URL(page.url()).hash, hash);
   await page.goBack(); await page.locator('#media-dialog').waitFor({ state: 'hidden' });
-  assert.equal(new URL(page.url()).hash, '#/search?q=Primer&kind=movie');
-  assert.equal(await page.getByRole('searchbox', { name: 'Search movies and TV' }).inputValue(), 'Primer');
+  assert.equal(new URL(page.url()).hash, '#/search/kind/movie');
+  assert.equal(await page.getByRole('searchbox', { name: 'Search movies and TV' }).inputValue(), '');
   assert.equal(await page.getByRole('button', { name: 'Movies', exact: true }).getAttribute('aria-pressed'), 'true');
   await page.goForward(); await page.getByRole('dialog', { name: 'Primer', exact: true }).waitFor();
   assert.equal(new URL(page.url()).hash, hash);
@@ -603,12 +604,12 @@ test('a direct Activity download link survives reload and has a real base tab fo
   assert.equal(await page.locator('#activity-tab').getAttribute('aria-selected'), 'true');
   assert.match(await page.locator('#media-detail').innerText(), /Season 2 · Episode 3/);
   await page.reload(); await page.getByRole('dialog', { name: 'Severance', exact: true }).waitFor();
-  assert.equal(new URL(page.url()).hash, hash);
+  assert.equal(new URL(page.url()).hash, '#/activity/download/sonarr%3A2');
   await page.goBack(); await page.locator('#media-dialog').waitFor({ state: 'hidden' });
-  assert.equal(new URL(page.url()).hash, '#/activity?q=Primer&kind=movie');
+  assert.equal(new URL(page.url()).hash, '#/activity');
   await page.getByRole('tab', { name: 'Search', exact: true }).click();
-  assert.equal(await page.getByRole('searchbox', { name: 'Search movies and TV' }).inputValue(), 'Primer');
-  assert.equal(await page.getByRole('button', { name: 'Movies', exact: true }).getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.getByRole('searchbox', { name: 'Search movies and TV' }).inputValue(), '');
+  assert.equal(await page.getByRole('button', { name: 'All', exact: true }).getAttribute('aria-pressed'), 'true');
   assert.equal(fixture.posts.length, 0);
 });
 
@@ -756,30 +757,40 @@ test('completed imports paginate through bounded native history and distinguish 
   assert.deepEqual(fixture.errors, []);
 });
 
-test('same-origin ingress keeps its route in the browser-visible owned parent hash across reload, Back and Forward', async (t) => {
-  const { page, app, fixture } = await panel(t, { embedded: true });
+test('Home Assistant panel paths restore the Library and Activity dialogs across reload, Back and Forward', async (t) => {
+  const { page, app, fixture } = await panel(t, { hosted: true });
   await page.evaluate(() => history.replaceState({ ...history.state, haFixture: 'preserved' }, '', location.href));
   await app.getByRole('tab', { name: /^Activity/ }).click();
   fixture.imports = [imported()];
   await app.getByRole('button', { name: 'Refresh status', exact: true }).click();
   const origin = app.locator('#completed-radarr-31-details'); await origin.click();
   await app.getByRole('dialog', { name: 'Primer', exact: true }).waitFor();
-  const hash = '#downloads/activity/title/movie/14337';
-  assert.equal(new URL(page.url()).hash, hash);
-  assert.equal(new URL(page.url()).search, '?panel=downloads');
+  const path = '/app/fixture_downloads/activity/title/movie/14337';
+  await page.waitForURL(url => url.pathname === path);
+  assert.equal(new URL(page.url()).pathname, path);
+  assert.equal(new URL(page.url()).hash, '');
   assert.equal(await page.evaluate(() => history.state.haFixture), 'preserved');
   const length = await page.evaluate(() => history.length);
   await page.clock.runFor(5001);
   assert.equal(await page.evaluate(() => history.length), length);
   await page.reload(); await app.getByRole('dialog', { name: 'Primer', exact: true }).waitFor();
-  assert.equal(new URL(page.url()).hash, hash);
+  assert.equal(new URL(page.url()).pathname, path);
   await page.goBack(); await app.locator('#media-dialog').waitFor({ state: 'hidden' });
-  assert.equal(new URL(page.url()).hash, '#downloads/activity');
+  assert.equal(new URL(page.url()).pathname, '/app/fixture_downloads/activity');
   assert.equal(await app.locator('#activity-tab').getAttribute('aria-selected'), 'true');
   await page.goForward(); await app.getByRole('dialog', { name: 'Primer', exact: true }).waitFor();
-  assert.equal(new URL(page.url()).hash, hash);
+  assert.equal(new URL(page.url()).pathname, path);
   assert.equal(fixture.posts.length, 0);
   assert.deepEqual(fixture.errors, []);
+});
+
+test('legacy Home Assistant bookmarks reopen the same record and discard search text from the address', async (t) => {
+  const {page, app, fixture} = await panel(t, {hosted: true, hash: "#downloads/library/title/movie/14337?q=old+query"});
+  await app.getByRole("dialog", {name: "Primer", exact: true}).waitFor();
+  await page.waitForURL(url => url.pathname === "/app/fixture_downloads/library/title/movie/14337" && !url.hash && !url.search);
+  await app.getByRole("button", {name: "Close details", exact: true}).click();
+  await page.waitForURL(url => url.pathname === "/app/fixture_downloads/library");
+  assert.deepEqual(fixture.posts, []);
 });
 
 test('an unrelated Home Assistant fragment stays untouched while embedded Downloads uses its own fallback route', async (t) => {
@@ -801,20 +812,20 @@ test('opening an existing result or another tab cancels a pending search debounc
   const card = page.getByRole('button', { name: 'Primer, 2004, movie', exact: true }); await card.waitFor();
   await query.fill('Severance');
   await card.click(); await page.getByRole('dialog', { name: 'Primer', exact: true }).waitFor();
-  const hash = '#/search/title/movie/14337?q=Primer', length = await page.evaluate(() => history.length);
+  const hash = '#/search/title/movie/14337', length = await page.evaluate(() => history.length);
   await page.clock.runFor(350);
   assert.equal(await page.getByRole('dialog', { name: 'Primer', exact: true }).isVisible(), true);
   assert.equal(new URL(page.url()).hash, hash);
   assert.equal(await page.evaluate(() => history.length), length);
   await page.goBack(); await page.locator('#media-dialog').waitFor({ state: 'hidden' });
-  assert.equal(new URL(page.url()).hash, '#/search?q=Primer');
+  assert.equal(new URL(page.url()).hash, '#/search');
   await page.goForward(); await page.getByRole('dialog', { name: 'Primer', exact: true }).waitFor();
   assert.equal(new URL(page.url()).hash, hash);
   await closeDetails(page);
   await query.fill('Severance'); await page.getByRole('tab', { name: 'Library', exact: true }).click();
   const tabLength = await page.evaluate(() => history.length);
   await page.clock.runFor(350);
-  assert.equal(new URL(page.url()).hash, '#/library?q=Severance');
+  assert.equal(new URL(page.url()).hash, '#/library');
   assert.equal(await page.locator('#library-tab').getAttribute('aria-selected'), 'true');
   assert.equal(await page.evaluate(() => history.length), tabLength);
   await page.getByRole('tab', { name: 'Search', exact: true }).click();
@@ -868,67 +879,166 @@ test('completed import polling refetches all user-loaded pages beyond100 with fr
   assert.deepEqual(fixture.errors, []);
 });
 
-test("a managed title requires review before deletion and reports Plex separately", async (t) => {
-  const { page, fixture } = await panel(t, { viewport: { width: 390, height: 844 } });
-  const inputs = [];
-  let confirms = 0;
-  const id = "4a288982-4b9d-4f01-b3ea-852ff58041f2";
-  const identity = { kind: "series", tvdb_id: 123456 };
-  const reviewed = { id, identity, title: "Severance", year: 2022, folder_name: "Severance (2022)", folder_present: true, review_expires_at_unix_ms: Date.now() + 300000, state: "reviewed" };
+const deletionId = "4a288982-4b9d-4f01-b3ea-852ff58041f2";
+function deletionReview(media) {
+  const identity = media.kind === "movie" ? { kind: "movie", tmdb_id: media.tmdb_id } : { kind: "series", tvdb_id: media.tvdb_id };
+  return { id: deletionId, identity, title: media.title, year: media.year, folder_name: `${media.title} (${media.year})`, folder_present: true, review_expires_at_unix_ms: Date.now() + 300000, state: "reviewed" };
+}
+
+test("a lost deletion response can only read its receipt, including when the review is still unconfirmed", async (t) => {
+  const { page, fixture } = await panel(t);
+  const reviewed = deletionReview(series());
+  let state = null;
+  const calls = [];
   await page.route("**/library-deletions/**", async (route) => {
-    const path = new URL(route.request().url()).pathname;
-    assert.equal(route.request().method(), "POST");
-    if (path.endsWith("/preview")) {
-      inputs.push(route.request().postDataJSON());
-      return route.fulfill({ json: reviewed });
-    }
-    assert.ok(path.endsWith(`/confirm/${id}`));
-    confirms++;
-    return route.fulfill({ json: { ...reviewed, state: confirms === 1 ? "checking_plex" : "complete" } });
+    const path = new URL(route.request().url()).pathname.split("library-deletions/")[1];
+    const method = route.request().method();
+    calls.push([method, path]);
+    if (method === "POST" && path === "preview") return route.fulfill({json: reviewed});
+    if (method === "POST" && path === `confirm/${deletionId}`) return route.abort();
+    if (method === "GET" && path === `status/${deletionId}`) return state ? route.fulfill({json: {...reviewed, state}}) : route.fulfill({status: 503, json: {error_code: "upstream_unavailable"}});
+    return route.fulfill({status: 405, body: ""});
   });
   await find(page, "Severance", "Severance, 2022, TV show");
-  const trigger = page.locator("#media-detail").getByRole("button", { name: "Delete from library", exact: true });
-  const review = page.getByRole("dialog", { name: "Delete from library", exact: true });
-  await trigger.click();
-  await review.getByText("Folder: Severance (2022)", { exact: true }).waitFor();
-  assert.match(await review.innerText(), /all seasons, episodes, subtitles/);
-  assert.equal(await review.getByRole("button", { name: "Cancel" }).evaluate((element) => element === document.activeElement), true);
-  await capture(page, "delete-title-review.png");
-  await review.getByRole("button", { name: "Cancel" }).click();
-  assert.equal(confirms, 0);
-  await trigger.click();
-  await review.getByRole("button", { name: "Delete from library", exact: true }).click();
-  await review.getByText(/Plex removal is still being checked/).waitFor();
-  await review.getByRole("button", { name: "Check Plex status", exact: true }).click();
-  await review.getByText(/removed from the library and Plex/).waitFor();
-  assert.deepEqual(inputs, [identity, identity]);
-  assert.equal(confirms, 2);
+  const details = page.locator("#media-detail");
+  const dialog = page.locator(".library-deletion-dialog");
+  await details.getByRole("button", { name: "Delete from library" }).click();
+  await dialog.getByRole("button", { name: "Delete from library" }).click();
+  await dialog.getByText(/deletion status is unavailable/i).waitFor();
+  assert.equal(await dialog.getByRole("button", {name: "Review again"}).count(), 0);
+  state = "reviewed";
+  await dialog.getByRole("button", {name: "Refresh status"}).click();
+  await dialog.getByText(/no deletion is recorded/i).waitFor();
+  assert.equal(await dialog.getByRole("button", { name: "Delete from library" }).count(), 0);
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  state = "checking_plex";
+  await details.getByRole("button", { name: "Check deletion status" }).click();
+  await dialog.getByText(/waiting for Plex/i).waitFor();
+  state = "complete";
+  await dialog.getByRole("button", { name: "Refresh status" }).click();
+  await dialog.getByText(/removed from.*Plex/i).waitFor();
+  assert.deepEqual(calls, [
+    ["POST", "preview"], ["POST", `confirm/${deletionId}`], ["GET", `status/${deletionId}`], ["GET", `status/${deletionId}`], ["GET", `status/${deletionId}`], ["GET", `status/${deletionId}`],
+  ]);
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  fixture.seriesDetail = { ...series(), library: {state: "managed", upstream_id: 19} };
+  await refreshDetails(page);
+  await details.getByRole("button", { name: "Delete from library", exact: true }).waitFor();
   assert.deepEqual(fixture.errors, []);
 });
 
-
-test("status filters distinguish imported and waiting titles and keep whole-library counts", async (t) => {
-  const imported = { ...movie(), acquisition: { state: "imported" } };
-  const waiting = { ...movie(), title: "Future release", tmdb_id: 204, acquisition: { state: "waiting" } };
-  const { page } = await panel(t, { hash: "#/library", library: [
-    { media: imported, status: "imported" }, { media: waiting, status: "waiting" },
-  ] });
-  const filters = page.getByRole("group", { name: "Filter library by status" });
-  const list = page.locator("#library-list");
-  await list.getByRole("heading", { name: "Future release" }).waitFor();
-  assert.match(await list.locator('[data-status="waiting"]').innerText(), /waiting/i);
-  const ready = list.locator('[data-status="imported"]');
-  assert.match(await ready.innerText(), /imported/i);
-  assert.notEqual(await ready.evaluate(e => getComputedStyle(e).backgroundColor),
-    await list.locator('[data-status="waiting"]').evaluate(e => getComputedStyle(e).backgroundColor));
-  await filters.getByRole("button", { name: "Waiting (1)" }).click();
-  await list.getByRole("heading", { name: "Future release" }).waitFor();
-  assert.equal(await list.getByRole("heading").count(), 1);
-  assert.equal(await filters.getByRole("button", { name: "Waiting (1)" }).getAttribute("aria-pressed"), "true");
-  await filters.getByRole("button", { name: "Imported (1)" }).click();
-  await list.getByRole("heading", { name: imported.title }).waitFor();
-  assert.equal(await list.getByRole("heading").count(), 1);
-  await filters.getByRole("button", { name: "All (2)" }).click();
-  await list.getByRole("heading", { name: "Future release" }).waitFor();
-  assert.equal(await list.getByRole("heading").count(), 2);
+test("a deliberate new request works while Plex is still verifying the previous removal", async (t) => {
+  const {page, fixture} = await panel(t);
+  const managed = { ...movie(), library: {state: "managed", upstream_id: 9}, acquisition: {state: "imported"} };
+  const review = deletionReview(managed);
+  const calls = [];
+  await page.route("**/library-deletions/**", route => {
+    const path = new URL(route.request().url()).pathname.split("library-deletions/")[1];
+    const method = route.request().method();
+    calls.push([method, path]);
+    if (method === "POST" && path === "preview") return route.fulfill({json: review});
+    if (method === "POST" && path === `confirm/${review.id}`) {
+      fixture.movieDetail = movie();
+      return route.fulfill({json: {...review, state: "checking_plex"}});
+    }
+    return route.fulfill({status: 405, body: ""});
+  });
+  await find(page, "Primer", "Primer, 2004, movie");
+  const details = page.locator("#media-detail");
+  const request = details.getByRole("button", {name: "Request movie", exact: true});
+  await request.click();
+  await details.getByText(/Request accepted and search queued/).waitFor();
+  fixture.movieDetail = managed;
+  await refreshDetails(page);
+  await details.getByRole("button", {name: "Delete from library"}).click();
+  const dialog = page.locator(".library-deletion-dialog");
+  await dialog.getByRole("button", {name: "Delete from library"}).click();
+  await dialog.getByText(/waiting for Plex|Plex removal is still being checked/i).waitFor();
+  await dialog.getByRole("button", {name: "Close", exact: true}).click();
+  await details.locator(".media-detail-meta").filter({hasText: "Not requested"}).waitFor();
+  await request.click();
+  await details.getByText(/Request accepted and search queued/).waitFor();
+  assert.equal(fixture.posts.length, 2);
+  assert.notEqual(fixture.posts[0].key, fixture.posts[1].key);
+  assert.deepEqual(calls, [["POST", "preview"], ["POST", `confirm/${review.id}`]]);
+  assert.deepEqual(fixture.errors, []);
 });
+
+function sampleLibrary() {
+  const present = { ...movie(), title: "The Glass Observatory", overview: "An archivist discovers a signal in a shuttered observatory.", poster: null, library: { state: "managed", upstream_id: 9 }, acquisition: { state: "imported" } };
+  return [
+    { media: present, status: "imported" },
+    { media: { ...series(), title: "North Channel", acquisition: { state: "imported" } }, status: "partial" },
+    ...[
+      ["Signal at Dawn", "in_progress", { state: "downloading", completed_bytes: 40, total_bytes: 100 }],
+      ["The Painted Ferry", "waiting", { state: "waiting" }],
+      ["Orbit House", "attention", { state: "blocked", reason: "import_failed" }],
+      ["Lantern District", "unverified", { state: "unknown" }],
+    ].map(([title, status, acquisition], index) => ({ media: { ...present, tmdb_id: 200 + index, title, acquisition }, status })),
+  ];
+}
+
+for (const [size, viewport] of Object.entries({phone: {width: 390, height: 844}, desktop: {width: 1280, height: 900}})) {
+  for (const colorScheme of ["light", "dark"]) {
+    test(`library status filters, title details and cancellable delete review on ${size} in ${colorScheme}`, async (t) => {
+      const library = sampleLibrary();
+      const {page, fixture} = await panel(t, {hash: "#/library", viewport, colorScheme, library});
+      const media = library[0].media;
+      fixture.movieDetail = media;
+      const calls = [];
+      await page.route("**/library-deletions/**", route => {
+        calls.push([route.request().method(), new URL(route.request().url()).pathname.split("library-deletions/")[1]]);
+        return route.fulfill({json: deletionReview(media)});
+      });
+      const filters = page.getByRole("group", {name: "Filter library by status"});
+      const list = page.locator("#library-list");
+      await list.getByRole("heading", {name: "Lantern District"}).waitFor();
+      const statusColors = new Set();
+      for (const [index, entry] of library.entries()) {
+        const row = list.getByRole("article").filter({has: page.getByRole("heading", {name: entry.media.title})});
+        const stripe = await row.evaluate(el => ({width: getComputedStyle(el).borderInlineStartWidth, color: getComputedStyle(el).borderInlineStartColor}));
+        const filter = filters.getByRole("button").nth(index + 1);
+        assert.equal(stripe.width, "3px");
+        assert.equal(stripe.color, await filter.evaluate(el => getComputedStyle(el).borderTopColor));
+        statusColors.add(stripe.color);
+        assert.ok(await row.locator(".library-status").innerText());
+      }
+      assert.equal(statusColors.size, library.length);
+      const all = filters.getByRole("button", {name: "All (6)"});
+      const waiting = filters.getByRole("button", {name: "Waiting (1)"});
+      await all.focus();
+      await page.keyboard.press("Tab");
+      assert.equal(await filters.getByRole("button", {name: "Imported (1)", exact: true}).evaluate(el => el.matches(":focus-visible")), true);
+      await waiting.press("Enter");
+      await list.getByRole("heading", {name: "The Painted Ferry"}).waitFor();
+      assert.equal(await list.getByRole("article").count(), 1);
+      assert.equal(await waiting.getAttribute("aria-pressed"), "true");
+      assert.equal(await all.getAttribute("aria-pressed"), "false");
+      assert.equal(await waiting.evaluate(el => getComputedStyle(el).textDecorationLine), "underline");
+      await all.click();
+      await list.getByRole("heading", {name: media.title}).waitFor();
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await capture(page, `${size}-${colorScheme}-library.png`);
+      await list.getByRole("article").first().getByRole("button", {name: "View details"}).click();
+      const details = page.getByRole("dialog", {name: media.title});
+      const trigger = details.getByRole("button", {name: "Delete from library", exact: true});
+      await trigger.waitFor();
+      await capture(page, `${size}-${colorScheme}-details.png`, false);
+      const red = await trigger.evaluate(el => getComputedStyle(el).backgroundColor);
+      assert.doesNotMatch(red, /transparent|rgba\(0, 0, 0, 0\)/);
+      await trigger.click();
+      const review = page.getByRole("dialog", {name: "Delete from library", exact: true});
+      await review.getByText(`Folder: ${media.title} (${media.year})`, {exact: true}).waitFor();
+      assert.match(await review.innerText(), /Radarr/);
+      assert.match(await review.innerText(), /request.*again/i);
+      assert.equal(await review.getByRole("button", {name: "Cancel"}).evaluate(el => el === document.activeElement), true);
+      assert.equal(await review.getByRole("button", {name: "Delete from library"}).evaluate(el => getComputedStyle(el).backgroundColor), red);
+      await capture(page, `${size}-${colorScheme}-review.png`, false);
+      await page.keyboard.press("Escape");
+      await review.waitFor({state: "hidden"});
+      assert.equal(await trigger.evaluate(el => el === document.activeElement), true);
+      assert.deepEqual(calls, [["POST", "preview"]]);
+      assert.deepEqual(fixture.errors, []);
+    });
+  }
+}

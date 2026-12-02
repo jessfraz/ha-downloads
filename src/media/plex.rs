@@ -217,6 +217,7 @@ impl<'a> Plex<'a> {
         identity: &MediaIdentity,
         folder: &Path,
         root: &Path,
+        refresh: bool,
     ) -> Result<bool, UnavailableReason> {
         let (guid, kind, media_type) = match identity {
             MediaIdentity::Movie { tmdb_id } => (format!("tmdb://{tmdb_id}"), "movie", "1"),
@@ -270,6 +271,9 @@ impl<'a> Plex<'a> {
                 return Err(UnavailableReason::InvalidResponse);
             }
             remaining = true;
+            if !refresh {
+                continue;
+            }
             let folder = folder.to_str().ok_or(UnavailableReason::InvalidResponse)?;
             let response = self
                 .request(

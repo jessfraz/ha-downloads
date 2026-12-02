@@ -247,8 +247,14 @@ folder when present. An active download or unverified folder blocks deletion.
   before sending a single native delete. A repeated confirmation checks the
   original result. A definitive rejection allows a fresh review.
 
-The native manager removes the title and any library folder, including its
-subtitles, and adds an import-list exclusion. Downloads preserves the receipt and
-blocks new automatic requests for that title. Plex is checked separately via
-scoped refresh and exact title readback. A pending Plex check remains visible
-until absence is confirmed.
+- `GET /library-deletions/status/{id}` reads an administrator's deletion status.
+  A status read never confirms a review or sends a native delete. Once an
+  already-confirmed operation first verifies that the manager title and folder
+  are gone, Downloads asks Plex to scan that folder if the title is still in
+  Plex. Later checks only read Plex.
+
+The native manager removes the title and its folder, including subtitles.
+After Downloads verifies removal, the old request disappears from Activity
+and a new request can add the title again. Old request keys and deletion
+receipts remain idempotent. A pending Plex check stays on the receipt
+until its library confirms absence.
