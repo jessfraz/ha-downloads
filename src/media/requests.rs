@@ -170,18 +170,13 @@ impl MediaService {
         let snapshot = self.store.snapshot().await;
         // Keep old idempotency keys durable while Activity shows the current request.
         let mut removed = std::collections::BTreeMap::new();
-        for (identity, count, preview_time) in snapshot
+        for (identity, count) in snapshot
             .deletions
             .iter()
             .filter_map(|row| row.removed_title())
         {
-            let (removed_count, legacy_time) = removed.entry(identity).or_insert((0, 0));
-            if let Some(count) = count {
-                *removed_count = (*removed_count).max(count);
-            } else {
-                // Version 0.6 receipts carry their review time but no journal position.
-                *legacy_time = (*legacy_time).max(preview_time);
-            }
+            let latest = removed.entry(identity).or_insert(count);
+            *latest = (*latest).max(count);
         }
         let items = snapshot
             .requests
@@ -191,9 +186,7 @@ impl MediaService {
             .filter(|(index, r)| {
                 removed
                     .get(&r.record.input.identity())
-                    .is_none_or(|(count, time)| {
-                        index >= count && r.record.created_at_unix_ms > *time
-                    })
+                    .is_none_or(|count| index >= count)
             })
             .map(|(_, r)| r.record)
             .collect();

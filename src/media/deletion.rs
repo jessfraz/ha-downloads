@@ -60,20 +60,24 @@ impl StoredDeletion {
             )
     }
 
-    pub(crate) fn removed_title(&self) -> Option<(&MediaIdentity, Option<usize>, u64)> {
-        matches!(
-            self.record.state,
-            LibraryDeletionState::CheckingPlex | LibraryDeletionState::Complete
-        )
-        .then(|| {
-            (
-                &self.record.identity,
-                self.removed_request_count,
-                self.record
-                    .review_expires_at_unix_ms
-                    .saturating_sub(REVIEW_MS),
+    pub(crate) fn removed_title(&self) -> Option<(&MediaIdentity, usize)> {
+        self.removed_request_count
+            .map(|count| (&self.record.identity, count))
+    }
+
+    pub(crate) fn migrate_activity_cutoff(&mut self, request_count: usize) -> bool {
+        if self.removed_request_count.is_none()
+            && matches!(
+                self.record.state,
+                LibraryDeletionState::CheckingPlex | LibraryDeletionState::Complete
             )
-        })
+        {
+            // Version 0.6 blocked all new requests for a removed title. Every
+            // request currently in that journal predates reopening the title.
+            self.removed_request_count = Some(request_count);
+            return true;
+        }
+        false
     }
 }
 

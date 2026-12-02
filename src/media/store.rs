@@ -111,9 +111,15 @@ fn decode(bytes: &[u8]) -> Result<(DurableState, bool), ApiErrorCode> {
     let version: Version =
         serde_json::from_slice(bytes).map_err(|_| ApiErrorCode::InvalidArguments)?;
     match version.schema_version {
-        2 => serde_json::from_slice(bytes)
-            .map(|state| (state, false))
-            .map_err(|_| ApiErrorCode::InvalidArguments),
+        2 => {
+            let mut state: DurableState =
+                serde_json::from_slice(bytes).map_err(|_| ApiErrorCode::InvalidArguments)?;
+            let mut migrated = false;
+            for row in &mut state.deletions {
+                migrated |= row.migrate_activity_cutoff(state.requests.len());
+            }
+            Ok((state, migrated))
+        }
         1 => {
             let legacy: LegacyState =
                 serde_json::from_slice(bytes).map_err(|_| ApiErrorCode::InvalidArguments)?;

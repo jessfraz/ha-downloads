@@ -3375,14 +3375,14 @@ async fn title_deletion_keeps_siblings_and_reconciles_a_lost_native_response() {
         fixture.start_worker();
         fixture.applied(&original.id).await;
         fixture.stop_worker().await;
-        let history = || {
+        let history = |fixture: &Harness| {
             fixture
                 .client
                 .get(format!("{}/api/v1/requests", fixture.url))
                 .bearer_auth(REQUESTER)
                 .send()
         };
-        let before: Page<RequestRecord> = history().await.unwrap().json().await.unwrap();
+        let before: Page<RequestRecord> = history(&fixture).await.unwrap().json().await.unwrap();
         assert_eq!(before.items.len(), 1);
         let prior = root.join("Old inode");
         tokio::fs::rename(&folder, &prior).await.unwrap();
@@ -3433,7 +3433,32 @@ async fn title_deletion_keeps_siblings_and_reconciles_a_lost_native_response() {
             tokio::fs::read(sibling.join("video.mkv")).await.unwrap(),
             b"keep this"
         );
-        let hidden: Page<RequestRecord> = history().await.unwrap().json().await.unwrap();
+        if kind == "movie" {
+            // Version 0.6 saved the native target but no Activity cutoff. Round-trip
+            // the old on-disk shape and open it with the same code as an upgrade.
+            #[derive(serde::Deserialize, serde::Serialize)]
+            struct PreviousDeletion {
+                actor: String,
+                record: LibraryDeletion,
+                target: std::collections::BTreeMap<String, serde_json::Value>,
+            }
+            #[derive(serde::Deserialize, serde::Serialize)]
+            struct PreviousJournal {
+                schema_version: u32,
+                defaults: crate::media::store::NativeDefaults,
+                requests: Vec<crate::media::store::StoredRequest>,
+                deletions: Vec<PreviousDeletion>,
+            }
+            let journal_path = fixture.directory.path().join("media/journal.json");
+            let old: PreviousJournal =
+                serde_json::from_slice(&tokio::fs::read(&journal_path).await.unwrap()).unwrap();
+            tokio::fs::write(journal_path, serde_json::to_vec(&old).unwrap())
+                .await
+                .unwrap();
+            fixture.restart().await;
+            fixture.stop_worker().await;
+        }
+        let hidden: Page<RequestRecord> = history(&fixture).await.unwrap().json().await.unwrap();
         assert!(
             hidden.items.is_empty(),
             "the removed native title stays out of Activity"
@@ -3463,7 +3488,7 @@ async fn title_deletion_keeps_siblings_and_reconciles_a_lost_native_response() {
             .await
             .unwrap();
         assert_ne!(original.id, replacement.id);
-        let current: Page<RequestRecord> = history().await.unwrap().json().await.unwrap();
+        let current: Page<RequestRecord> = history(&fixture).await.unwrap().json().await.unwrap();
         assert_eq!(current.items.len(), 1);
         assert_eq!(current.items[0].id, replacement.id);
         fixture.restart().await;
