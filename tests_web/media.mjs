@@ -67,6 +67,13 @@ async function panel(t, options = {}) {
     else if (path === "status") value = { version: "0.1.5", state: "ready", message: "Protection checks passed.", vpn: { state: "connected", provider: "Fixture VPN", public_ip: null }, downloader: { state: "running", url: "sabnzbd/", paused: false }, protection: { kill_switch: "verified", dns: "verified" } };
     else if (path === "health/stack") value = fixture.health || healthy(url.searchParams.get("operation") || "transfer");
     else if (path === "search") value = pageOf(fixture.search.filter((m) => (url.searchParams.get("kind") === "all" || m.kind === url.searchParams.get("kind")) && m.title.toLowerCase().includes(url.searchParams.get("query").toLowerCase())), fixture.searchCoverage);
+    else if (path === "library") {
+      const entries = options.library || [{media:movie(),status:"imported"},{media:series(),status:"unverified"}];
+      const filter = new URL(route.request().url()).searchParams.get("status");
+      const counts = {};
+      for (const entry of entries) counts[entry.status] = (counts[entry.status] || 0) + 1;
+      value = {...pageOf(entries.filter(entry => !filter || entry.status === filter)), counts};
+    }
     else if (path === "movies") value = pageOf([movie()]);
     else if (path === "series") value = pageOf([series()]);
     else if (path === "movies/14337") value = fixture.movieDetail || movie();
@@ -859,4 +866,69 @@ test('completed import polling refetches all user-loaded pages beyond100 with fr
   assert.equal(await more.isVisible(), false);
   assert.equal(fixture.posts.length, 0);
   assert.deepEqual(fixture.errors, []);
+});
+
+test("a managed title requires review before deletion and reports Plex separately", async (t) => {
+  const { page, fixture } = await panel(t, { viewport: { width: 390, height: 844 } });
+  const inputs = [];
+  let confirms = 0;
+  const id = "4a288982-4b9d-4f01-b3ea-852ff58041f2";
+  const identity = { kind: "series", tvdb_id: 123456 };
+  const reviewed = { id, identity, title: "Severance", year: 2022, folder_name: "Severance (2022)", folder_present: true, review_expires_at_unix_ms: Date.now() + 300000, state: "reviewed" };
+  await page.route("**/library-deletions/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    assert.equal(route.request().method(), "POST");
+    if (path.endsWith("/preview")) {
+      inputs.push(route.request().postDataJSON());
+      return route.fulfill({ json: reviewed });
+    }
+    assert.ok(path.endsWith(`/confirm/${id}`));
+    confirms++;
+    return route.fulfill({ json: { ...reviewed, state: confirms === 1 ? "checking_plex" : "complete" } });
+  });
+  await find(page, "Severance", "Severance, 2022, TV show");
+  const trigger = page.locator("#media-detail").getByRole("button", { name: "Delete from library", exact: true });
+  const review = page.getByRole("dialog", { name: "Delete from library", exact: true });
+  await trigger.click();
+  await review.getByText("Folder: Severance (2022)", { exact: true }).waitFor();
+  assert.match(await review.innerText(), /all seasons, episodes, subtitles/);
+  assert.equal(await review.getByRole("button", { name: "Cancel" }).evaluate((element) => element === document.activeElement), true);
+  await capture(page, "delete-title-review.png");
+  await review.getByRole("button", { name: "Cancel" }).click();
+  assert.equal(confirms, 0);
+  await trigger.click();
+  await review.getByRole("button", { name: "Delete from library", exact: true }).click();
+  await review.getByText(/Plex removal is still being checked/).waitFor();
+  await review.getByRole("button", { name: "Check Plex status", exact: true }).click();
+  await review.getByText(/removed from the library and Plex/).waitFor();
+  assert.deepEqual(inputs, [identity, identity]);
+  assert.equal(confirms, 2);
+  assert.deepEqual(fixture.errors, []);
+});
+
+
+test("status filters distinguish imported and waiting titles and keep whole-library counts", async (t) => {
+  const imported = { ...movie(), acquisition: { state: "imported" } };
+  const waiting = { ...movie(), title: "Future release", tmdb_id: 204, acquisition: { state: "waiting" } };
+  const { page } = await panel(t, { hash: "#/library", library: [
+    { media: imported, status: "imported" }, { media: waiting, status: "waiting" },
+  ] });
+  const filters = page.getByRole("group", { name: "Filter library by status" });
+  const list = page.locator("#library-list");
+  await list.getByRole("heading", { name: "Future release" }).waitFor();
+  assert.match(await list.locator('[data-status="waiting"]').innerText(), /waiting/i);
+  const ready = list.locator('[data-status="imported"]');
+  assert.match(await ready.innerText(), /imported/i);
+  assert.notEqual(await ready.evaluate(e => getComputedStyle(e).backgroundColor),
+    await list.locator('[data-status="waiting"]').evaluate(e => getComputedStyle(e).backgroundColor));
+  await filters.getByRole("button", { name: "Waiting (1)" }).click();
+  await list.getByRole("heading", { name: "Future release" }).waitFor();
+  assert.equal(await list.getByRole("heading").count(), 1);
+  assert.equal(await filters.getByRole("button", { name: "Waiting (1)" }).getAttribute("aria-pressed"), "true");
+  await filters.getByRole("button", { name: "Imported (1)" }).click();
+  await list.getByRole("heading", { name: imported.title }).waitFor();
+  assert.equal(await list.getByRole("heading").count(), 1);
+  await filters.getByRole("button", { name: "All (2)" }).click();
+  await list.getByRole("heading", { name: "Future release" }).waitFor();
+  assert.equal(await list.getByRole("heading").count(), 2);
 });

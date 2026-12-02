@@ -1,4 +1,73 @@
+import { createImageLoader, dismissOnBackdrop, setButtonBusy } from "./app-kit.js";
+import { createLibraryDeletion } from "./library-deletion.js";
 import { shell } from "./shell.js";
+
+// The connection and stack endpoints poll independently. Release an alert-opened
+// disclosure only after its sources have confirmed recovery.
+function healthDisclosures() {
+  const stack = document.getElementById("stack-health-panel");
+  const toggle = document.getElementById("stack-health-toggle");
+  const protection = document.querySelector(".protection-details");
+  const summary = protection.querySelector(":scope > summary");
+  let connection = "unknown";
+  let stackHealth = "unknown";
+  let connectionAlert = false;
+  let stackAlert = false;
+  let openedProtection = false;
+  let openedStack = false;
+
+  function setStack(open) {
+    stack.hidden = !open;
+    toggle.setAttribute("aria-expanded", String(open));
+  }
+
+  toggle.addEventListener("click", () => {
+    openedStack = false;
+    setStack(stack.hidden);
+  });
+  summary.addEventListener("click", () => {
+    openedProtection = false;
+    if (!protection.open) openedStack = false;
+  });
+
+  const diagnostics = document.getElementById("diagnostics-panel");
+  diagnostics.querySelector(":scope > summary").addEventListener("click", () => {
+    if (!diagnostics.open) {
+      openedProtection = false;
+      openedStack = false;
+    }
+  });
+
+  function render() {
+    if (connection === "degraded" && !connectionAlert) {
+      connectionAlert = true;
+      openedProtection = !protection.open;
+      protection.open = true;
+    } else if (connection === "healthy" && connectionAlert) {
+      if (openedProtection) {
+        if (protection.contains(document.activeElement)) summary.focus();
+        protection.open = false;
+      }
+      openedProtection = connectionAlert = false;
+    }
+    if ((connection === "degraded" || stackHealth === "degraded") && !stackAlert) {
+      stackAlert = true;
+      openedStack = stack.hidden;
+      setStack(true);
+    } else if (connection === "healthy" && stackHealth === "healthy" && stackAlert) {
+      if (openedStack) {
+        if (stack.contains(document.activeElement)) toggle.focus();
+        setStack(false);
+      }
+      openedStack = stackAlert = false;
+    }
+  }
+  return {
+    connection(value) { connection = value; render(); },
+    stack(value) { stackHealth = value; render(); },
+  };
+}
+const guidance = healthDisclosures();
 
 (() => {
   "use strict";
@@ -12,8 +81,6 @@ import { shell } from "./shell.js";
   let activeRequest = null;
   let active = true;
   let themeObserver = null;
-  let lastGuidanceState = null;
-
   function followHomeAssistantTheme() {
     if (window.parent === window) return;
     try {
@@ -144,13 +211,7 @@ import { shell } from "./shell.js";
     const queuePaused = status.downloader.paused === true;
     const modulesUnavailable = status.health?.reasons.includes("downloader_modules_unavailable") === true;
     const message = status.message.slice(0, 1000);
-    const guidanceState = `${status.state}:${status.vpn.state}:${failed}`;
-    if ((setup || stopping || failed || status.state === "degraded") && guidanceState !== lastGuidanceState) {
-      byId("stack-health-panel").hidden = false;
-      byId("stack-health-toggle").setAttribute("aria-expanded", "true");
-      document.querySelector(".protection-details").open = true;
-    }
-    lastGuidanceState = guidanceState;
+    guidance.connection(ready ? "healthy" : setup || stopping || failed || status.state === "degraded" ? "degraded" : "unknown");
 
     byId("setup").hidden = !setup;
     byId("connection-help").hidden = true;
@@ -228,12 +289,7 @@ import { shell } from "./shell.js";
   }
 
   function renderUnavailable() {
-    if (lastGuidanceState !== "unavailable") {
-      byId("stack-health-panel").hidden = false;
-      byId("stack-health-toggle").setAttribute("aria-expanded", "true");
-      document.querySelector(".protection-details").open = true;
-    }
-    lastGuidanceState = "unavailable";
+    guidance.connection("degraded");
     byId("setup").hidden = true;
     byId("public-ip").hidden = true;
     byId("public-ip").textContent = "";
@@ -246,17 +302,12 @@ import { shell } from "./shell.js";
     showHelp("Trying again automatically", "Check that the app is running in Home Assistant, or use Refresh status to try again now.");
   }
 
-  function setBusy(busy) {
-    refreshButton.disabled = busy;
-    refreshButton.setAttribute("aria-busy", String(busy));
-  }
-
   function cancelPolling() {
     clearTimeout(pollingTimer);
     pollingTimer = null;
     activeRequest?.abort();
     activeRequest = null;
-    setBusy(false);
+    setButtonBusy(refreshButton, false);
   }
 
   async function refresh() {
@@ -264,7 +315,7 @@ import { shell } from "./shell.js";
     clearTimeout(pollingTimer);
     const request = new AbortController();
     activeRequest = request;
-    setBusy(true);
+    setButtonBusy(refreshButton, true);
     const timeout = setTimeout(() => request.abort(), REQUEST_TIMEOUT);
     try {
       const response = await fetch(statusUrl, {
@@ -283,7 +334,7 @@ import { shell } from "./shell.js";
       clearTimeout(timeout);
       if (activeRequest === request) {
         activeRequest = null;
-        setBusy(false);
+        setButtonBusy(refreshButton, false);
         if (active && !document.hidden) pollingTimer = setTimeout(refresh, POLL_INTERVAL);
       }
     }
@@ -341,11 +392,17 @@ import { shell } from "./shell.js";
   class ApiError extends Error {
     constructor(status, code) { super(errorMessages[code] || "Downloads could not complete this action."); this.status = status; this.code = code; }
   }
+  const libraryDeletion = createLibraryDeletion({ api, onLibraryChanged(media) {
+    state.libraryRows.delete(identity(media));
+    state.detailSignature = null;
+    renderDetail();
+    if (state.view === "library") void loadLibrary();
+  } });
   const state = {
     view: "search", kind: "all", query: "", search: [], searchNext: null, searchAbort: null, searchVersion: 0,
     selected: null, selectedVersion: 0, seasons: new Set(), mode: "search_now", detailBusy: false, detailVerified: false,
     system: null, health: null, scopedHealth: null, healthFailed: false,
-    library: new Map(), libraryPages: { movie: undefined, series: undefined }, queue: [], requests: [], imports: [],
+    library: new Map(), libraryNext: null, libraryRows: new Map(), libraryCounts: {}, libraryFilter: "", libraryAbort: null, queue: [], requests: [], imports: [],
     queueNext: null, requestsNext: null, importsNext: null, importsLoaded: false, importsDepth: 1, importsLoading: false, libraryLoaded: false, activityLoaded: false, acceptedSelections: new Map(),
     feedback: null, pending: null, active: true, controllers: new Set(),
     detailOrigin: { view: "search", focusId: "search-tab" }, detailSignature: null, activitySignature: null,
@@ -621,19 +678,16 @@ import { shell } from "./shell.js";
       default: return "Status not verified";
     }
   }
+  const posters = createImageLoader();
   function poster(media) {
-    const element = node("span", "media-poster");
     const placeholder = node("span", "media-poster-placeholder"); placeholder.setAttribute("aria-hidden", "true");
     const glyph = document.createElementNS("http://www.w3.org/2000/svg", "svg"), use = document.createElementNS("http://www.w3.org/2000/svg", "use");
     glyph.setAttribute("class", "icon"); use.setAttribute("href", media.kind === "movie" ? "#icon-movie" : "#icon-tv"); glyph.append(use); placeholder.append(glyph);
-    if (media.poster !== null && media.poster !== undefined) {
-      // Identity-bound local artwork only. Never trust an upstream poster URL.
-      const image = node("img"); image.alt = ""; image.loading = "lazy";
-      image.src = new URL(`api/v1/artwork/${media.kind}/${idOf(media)}/poster`, document.baseURI).href;
-      image.addEventListener("error", () => image.replaceWith(placeholder), { once: true });
-      element.append(image);
-    } else element.append(placeholder);
-    return element;
+    // Artwork is served through the local, identity-bound endpoint.
+    const source = media.poster == null ? null : `api/v1/artwork/${media.kind}/${idOf(media)}/poster`;
+    const frame = posters.frame({source, alt: "", placeholder: () => placeholder});
+    frame.className = "media-poster";
+    return frame;
   }
   function renderCards() {
     by("search-results").replaceChildren(...state.search.map((media) => {
@@ -846,9 +900,14 @@ import { shell } from "./shell.js";
     return children;
   }
   function downloadSignature(value) { return value && { ...value, observed_at_unix_ms: undefined }; }
+  function addDeletionAction(children, media) {
+    const action = libraryDeletion.action(media, state.system?.capabilities.admin,
+      state.detailVerified && !state.detailBusy && !state.detailError && !state.titleIssue);
+    if (action) children.push(action);
+  }
   function renderReadOnlyDetail() {
     const container = by("media-detail"), target = state.route.target, media = state.selected;
-    const signature = JSON.stringify([target, media, downloadSignature(state.download), state.detailRequest, state.detailError, state.downloadIssue, state.titleIssue, state.detailBusy]);
+    const signature = JSON.stringify([target, media, downloadSignature(state.download), state.detailRequest, state.detailError, state.downloadIssue, state.titleIssue, state.detailBusy, state.system?.capabilities.admin, state.detailVerified]);
     if (state.detailSignature === signature) return;
     state.detailSignature = signature;
     const previousFocus = container.contains(document.activeElement) ? document.activeElement.id : null, scroll = by("media-dialog").scrollTop;
@@ -870,6 +929,7 @@ import { shell } from "./shell.js";
     if (state.titleIssue) children.push(detailWarning("Title information is unavailable. Download information is shown separately when it can be verified."));
     if (state.download) children.push(...downloadChildren());
     else if (state.downloadIssue && !state.detailError) children.push(detailWarning("Download activity could not be fully verified. The title status above is separate from queue completion."));
+    addDeletionAction(children, media);
     container.replaceChildren(...children);
     if (previousFocus) (by(previousFocus) || by("media-close")).focus({ preventScroll: true });
     by("media-dialog").scrollTop = scroll;
@@ -892,6 +952,7 @@ import { shell } from "./shell.js";
     else if (state.downloadIssue) children.push(detailWarning("Download activity could not be fully verified. Previously loaded title information is not proof of a finished download."));
     if (media.kind === "movie" && media.acquisition.state === "imported") {
       children.push(node("p", "media-disclosure", "Imported into library. Playback has not been verified."));
+      addDeletionAction(children, media);
       container.replaceChildren(...children);
       if (previousFocus) (by(previousFocus) || by("media-detail-title")).focus({ preventScroll: true });
       by("media-dialog").scrollTop = scroll;
@@ -923,6 +984,7 @@ import { shell } from "./shell.js";
     if (state.feedback && (!state.feedback.identity || state.feedback.identity === identity(media))) { const feedback = node("div", "media-feedback", state.feedback.text); feedback.setAttribute("role", "status"); feedback.dataset.state = state.feedback.error ? "error" : "info";
       if (state.pending) { const check = button("Check request status", "media-link", recoverPending); check.id = "detail-check-request"; feedback.append(check); if (state.pending.allowRetry && identity(state.pending.input) === identity(media)) feedback.append(retryOriginalButton("detail-retry-request")); }
       children.push(feedback); }
+    addDeletionAction(children, media);
     container.replaceChildren(...children); updateRequestButton();
     if (previousFocus) {
       const target = by(previousFocus);
@@ -1089,43 +1151,95 @@ import { shell } from "./shell.js";
     const progress = node("div", "media-progress"); progress.setAttribute("role", "progressbar"); progress.setAttribute("aria-label", lastSeen ? "Last seen download progress" : "Download progress"); progress.setAttribute("aria-valuenow", String(percent)); progress.setAttribute("aria-valuemin", "0"); progress.setAttribute("aria-valuemax", "100");
     const fill = node("span"); fill.style.width = `${percent}%`; progress.append(fill); return progress;
   }
-  function mediaRow(media, description) {
+  const libraryLabels = {
+    imported: "Imported", partial: "Partially imported", in_progress: "In progress",
+    waiting: "Waiting", attention: "Needs attention", unverified: "Not verified",
+  };
+  const filters = new Map();
+  for (const [key,label] of [["", "All"], ...Object.entries(libraryLabels)]) {
+    const control = button(label, "library-filter", () => {
+      if (key === state.libraryFilter) return;
+      state.libraryFilter = key;
+      state.libraryNext = null;
+      state.libraryRows.clear();
+      state.libraryLoaded = false;
+      renderLibrary();
+      void loadLibrary();
+    });
+    control.setAttribute("aria-pressed", String(key === state.libraryFilter));
+    by("library-filters").append(control);
+    filters.set(key, control);
+  }
+  function mediaRow(media, status) {
     const row = node("article", "media-row"); row.append(poster(media));
-    const copy = node("div", "media-row-copy"); copy.append(node("h3", "", media.title), node("p", "", description));
-    const progress = progressElement(media.acquisition, state.libraryStale.has(media.kind === "movie" ? "radarr" : "sonarr")); if (progress) copy.append(progress);
-    const action = button("View details", "media-link", () => selectMedia(media)); action.id = `library-${media.kind}-${idOf(media)}-details`;
-    copy.append(action); row.append(copy, node("span", "media-row-state", staleAcquisitionLabel(media.acquisition, media.kind, state.libraryStale))); return row;
+    const copy = node("div", "media-row-copy");
+    copy.append(node("h3", "", media.title), node("p", "", `${media.year || "Year unknown"} · ${media.kind === "movie" ? "Movie" : "TV show"}`));
+    const progress = progressElement(media.acquisition, state.libraryStale.has(media.kind === "movie" ? "radarr" : "sonarr"));
+    if (progress) copy.append(progress);
+    const action = button("View details", "media-link", () => selectMedia(media));
+    action.id = `library-${media.kind}-${idOf(media)}-details`;
+    const label = status === "partial" || status === "unverified" ? libraryLabels[status] : acquisitionLabel(media.acquisition);
+    const badge = node("span", "library-status", label);
+    badge.dataset.status = status;
+    copy.append(action); row.append(copy, badge); return row;
   }
   function renderLibrary() {
-    const items = [...state.library.values()].sort((a, b) => a.title.localeCompare(b.title));
-    by("library-list").replaceChildren(...items.map((media) => mediaRow(media, `${media.year || "Year unknown"} · ${media.kind === "movie" ? "Movie" : "TV show"}`)));
-    by("library-empty").hidden = items.length > 0;
-    by("library-empty").textContent = state.libraryLoaded ? "No titles were returned by the available media managers." : "Loading your library…";
-    by("library-more").hidden = !Object.values(state.libraryPages).some((token) => typeof token === "string");
+    for (const [key,control] of filters) {
+      const count = key ? state.libraryCounts[key] || 0 : Object.values(state.libraryCounts).reduce((a,b)=>a+b,0);
+      const label = key ? libraryLabels[key] : "All";
+      control.textContent = state.libraryLoaded ? `${label} (${count})` : label;
+      control.setAttribute("aria-pressed", String(key === state.libraryFilter));
+    }
+    by("library-list").replaceChildren(...[...state.libraryRows.values()].map(({media,status}) => mediaRow(media,status)));
+    by("library-empty").hidden = state.libraryRows.size > 0;
+    by("library-empty").textContent = !state.libraryLoaded ? "Loading your library…" : state.libraryFilter ? "No titles match this status." : "No titles were returned by the available media managers.";
+    by("library-more").hidden = !state.libraryNext;
   }
   async function loadLibrary(append = false) {
-    const kinds = ["movie", "series"].filter((kind) => !append || typeof state.libraryPages[kind] === "string");
-    const results = await Promise.allSettled(kinds.map(async (kind) => {
-      const params = new URLSearchParams({ limit: "20" }); if (append) params.set("page_token", state.libraryPages[kind]);
-      const result = validatePage(await api(`${kind === "movie" ? "movies" : "series"}?${params}`), validateMedia);
-      return { kind, result };
-    }));
-    if (!state.active) return;
-    const messages = [];
-    for (let i = 0; i < results.length; i++) {
-      const item = results[i];
-      if (item.status === "rejected") { state.libraryStale.set(kinds[i] === "movie" ? "radarr" : "sonarr", "unavailable"); messages.push(`${kinds[i] === "movie" ? "Movie" : "TV"} library unavailable; previously loaded titles may be stale`); continue; }
-      const { kind, result } = item.value; const incomplete = coverageText(result.coverage); if (incomplete) messages.push(incomplete);
-      const source = kind === "movie" ? "radarr" : "sonarr";
-      const sourceState = result.coverage.find((c) => c.source === source)?.state || "unavailable";
-      sourceState === "available" ? state.libraryStale.delete(source) : state.libraryStale.set(source, sourceState);
-      if (!append && result.coverage.some((c) => c.source === source && c.state === "available")) {
-        for (const [key, media] of state.library) if (media.kind === kind) state.library.delete(key);
+    if (append && (!state.libraryNext || state.libraryAbort)) return;
+    state.libraryAbort?.abort();
+    const controller = new AbortController();
+    state.libraryAbort = controller;
+    by("library-list").setAttribute("aria-busy", "true");
+    setButtonBusy(by("library-more"), true);
+    const params = new URLSearchParams({limit:"40"});
+    if (state.libraryFilter) params.set("status", state.libraryFilter);
+    if (append) params.set("page_token", state.libraryNext);
+    try {
+      const result = validatePage(await api(`library?${params}`, {controller}), entry => {
+        if (!entry || !Object.hasOwn(libraryLabels,entry.status)) throw new Error("Invalid library status");
+        validateMedia(entry.media);
+      });
+      if (!result.counts || typeof result.counts !== "object" || Array.isArray(result.counts) ||
+          Object.entries(result.counts).some(([key,n])=>!Object.hasOwn(libraryLabels,key)||!Number.isSafeInteger(n)||n<0)) throw new Error("Invalid library counts");
+      if (state.libraryAbort !== controller || !state.active) return;
+      for (const source of result.coverage) {
+        if (source.state === "available") state.libraryStale.delete(source.source);
+        else state.libraryStale.set(source.source,source.state);
       }
-      for (const media of result.items) state.library.set(identity(media), media);
-      state.libraryPages[kind] = result.next_page;
+      if (!append) state.libraryRows.clear();
+      for (const entry of result.items) {
+        const id = identity(entry.media);
+        state.library.set(id,entry.media);
+        state.libraryRows.set(id,entry);
+      }
+      state.libraryCounts = result.counts;
+      state.libraryNext = result.next_page;
+      state.libraryLoaded = true;
+      notice("library-notice", coverageText(result.coverage));
+      renderLibrary();
+    } catch {
+      if (state.libraryAbort === controller && state.active) {
+        notice("library-notice", "Library unavailable. Refresh to check again.");
+        by("library-empty").hidden = true;
+      }
+    } finally {
+      if (state.libraryAbort === controller) {
+        state.libraryAbort = null;
+        by("library-list").setAttribute("aria-busy","false");
+        setButtonBusy(by("library-more"), false);
+      }
     }
-    state.libraryLoaded = true; notice("library-notice", messages.length ? `${messages.join(". ")}. Results may be incomplete.` : ""); renderLibrary();
   }
   function renderActivity() {
     const signature = JSON.stringify([state.queue, state.requests, state.imports, state.queueNext, state.requestsNext, state.importsNext, state.pending, [...state.queueStale], [...state.importsStale], [...state.library.values()], state.search]);
@@ -1278,6 +1392,7 @@ import { shell } from "./shell.js";
     const stale = state.healthFailed || readiness.length === 0 || readiness.some((r) => !evidenceFresh(r));
     const blocked = readiness.some((r) => r.state === "blocked");
     const tone = stale ? "unknown" : blocked ? "degraded" : "healthy";
+    guidance.stack(tone);
     by("stack-health-toggle").dataset.state = tone;
     by("stack-health-label").textContent = stale ? health ? "Download stack status stale" : "Download stack unavailable" : blocked ? "Download stack needs attention" : "Download stack healthy";
     by("stack-health-freshness").textContent = health ? `Snapshot received ${Math.max(0, Math.floor((performance.now() - responseTimings.get(health).receivedAt) / 1000))} seconds ago` : "Not verified";
@@ -1330,7 +1445,6 @@ import { shell } from "./shell.js";
       if (next !== undefined) { event.preventDefault(); tabs[next].focus(); changeView(tabs[next].dataset.view); }
     });
   }
-  by("stack-health-toggle").addEventListener("click", () => { const panel = by("stack-health-panel"); panel.hidden = !panel.hidden; by("stack-health-toggle").setAttribute("aria-expanded", String(!panel.hidden)); });
   by("library-more").addEventListener("click", () => loadLibrary(true)); by("activity-more").addEventListener("click", () => loadActivity(true)); by("completed-more").addEventListener("click", () => loadActivity(true, "completed"));
   by("refresh").addEventListener("click", async () => { clearTimeout(refreshTimer); await refreshMedia(); if (state.view === "library") await loadLibrary(); if (state.query) await search(); });
   function stop() { state.active = false; clearTimeout(refreshTimer); clearTimeout(searchTimer); clearInterval(expiryTimer); clearTimeout(scopedExpiryTimer); state.modalAbort?.abort(); state.controllers.forEach((controller) => controller.abort()); }
@@ -1351,11 +1465,7 @@ import { shell } from "./shell.js";
       event.preventDefault(); controls[event.shiftKey ? controls.length - 1 : 0].focus();
     }
   });
-  by("media-dialog").addEventListener("click", (event) => {
-    if (event.target !== by("media-dialog")) return;
-    const bounds = by("media-dialog").getBoundingClientRect();
-    if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) closeDetails();
-  });
+  dismissOnBackdrop(by("media-dialog"), closeDetails);
   by("media-detail-refresh").addEventListener("click", async () => { await refreshHealth(); await refreshOpenDetail(); });
   function attachNavigation() {
     for (const host of navigationParent ? [window, navigationParent] : [window]) { host.addEventListener("popstate", readLocation); host.addEventListener("hashchange", readLocation); }

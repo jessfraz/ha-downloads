@@ -1,7 +1,7 @@
 //! HTTP is a thin authenticated boundary over the same domain service used by HA.
 use crate::{
     api::{Access, Context},
-    media::{model::*, service::MediaService},
+    media::{deletion::LibraryDeletion, model::*, service::MediaService},
 };
 use dropshot::{
     ApiDescription, Body, ErrorStatusCode, HttpError, HttpResponseAccepted, HttpResponseHeaders,
@@ -214,7 +214,10 @@ pub(crate) fn error(code: ApiErrorCode) -> HttpError {
         ApiErrorCode::InvalidUpstreamResponse => ErrorStatusCode::BAD_GATEWAY,
         ApiErrorCode::NativeSettingsRequired
         | ApiErrorCode::ExistingSettingsConflict
-        | ApiErrorCode::IdempotencyConflict => ErrorStatusCode::CONFLICT,
+        | ApiErrorCode::IdempotencyConflict
+        | ApiErrorCode::LibraryDownloadActive
+        | ApiErrorCode::LibraryReviewChanged
+        | ApiErrorCode::LibraryTitleDeleted => ErrorStatusCode::CONFLICT,
         ApiErrorCode::PreconditionRequired => ErrorStatusCode::PRECONDITION_REQUIRED,
         ApiErrorCode::InvalidScope => ErrorStatusCode::UNPROCESSABLE_ENTITY,
         _ => ErrorStatusCode::BAD_REQUEST,
@@ -245,6 +248,18 @@ pub(crate) fn error(code: ApiErrorCode) -> HttpError {
             "This operation is not supported by the selected transport."
         }
         ApiErrorCode::InvalidArguments => "Use the declared argument names, values, and types.",
+        ApiErrorCode::UnsafeLibraryFolder => {
+            "This title does not have a verified, exclusive library folder."
+        }
+        ApiErrorCode::LibraryDownloadActive => {
+            "This title has pending download activity. Finish or stop the download before deleting it."
+        }
+        ApiErrorCode::LibraryReviewChanged => {
+            "The reviewed title or its library location changed. Review it again before deletion."
+        }
+        ApiErrorCode::LibraryTitleDeleted => {
+            "This title has been removed and is excluded from automatic reacquisition."
+        }
     };
     HttpError {
         status_code,
@@ -424,6 +439,17 @@ async fn endpoint_search(
             q.limit,
             q.page_token.as_deref(),
         )
+        .await
+        .map_err(error)?))
+}
+#[endpoint{method=GET,path="/api/v1/library",tags=["media"]}]
+async fn endpoint_library(
+    r: RequestContext<Arc<Context>>,
+    q: Query<LibraryQuery>,
+) -> Result<ApiOk<LibraryPage>, HttpError> {
+    authorize(&r, false, false, false)?;
+    Ok(ok(service(&r)?
+        .library(q.into_inner())
         .await
         .map_err(error)?))
 }
@@ -635,12 +661,44 @@ async fn endpoint_artwork(
         .map_err(|_| error(ApiErrorCode::InvalidUpstreamResponse))
 }
 
+#[derive(Deserialize, JsonSchema)]
+struct LibraryDeletionPath {
+    id: LibraryDeletionId,
+}
+
+#[endpoint {method=POST,path="/api/v1/library-deletions/preview",tags=["media"]}]
+async fn endpoint_preview_deletion(
+    r: RequestContext<Arc<Context>>,
+    body: TypedBody<MediaIdentity>,
+) -> Result<ApiOk<LibraryDeletion>, HttpError> {
+    let principal = authorize(&r, false, true, false)?;
+    Ok(ok(service(&r)?
+        .preview_deletion(&principal.actor, body.into_inner())
+        .await
+        .map_err(error)?))
+}
+
+#[endpoint {method=POST,path="/api/v1/library-deletions/confirm/{id}",tags=["media"]}]
+async fn endpoint_confirm_deletion(
+    r: RequestContext<Arc<Context>>,
+    path: Path<LibraryDeletionPath>,
+) -> Result<ApiOk<LibraryDeletion>, HttpError> {
+    let principal = authorize(&r, false, true, false)?;
+    Ok(ok(service(&r)?
+        .confirm_deletion(&principal.actor, &path.into_inner().id)
+        .await
+        .map_err(error)?))
+}
+
 pub fn register(api: &mut ApiDescription<Arc<Context>>) -> anyhow::Result<()> {
+    api.register(endpoint_preview_deletion)?;
+    api.register(endpoint_confirm_deletion)?;
     api.register(endpoint_system)?;
     api.register(endpoint_health)?;
     api.register(endpoint_component_health)?;
     api.register(endpoint_managers)?;
     api.register(endpoint_search)?;
+    api.register(endpoint_library)?;
     api.register(endpoint_movies)?;
     api.register(endpoint_movie)?;
     api.register(endpoint_series_list)?;

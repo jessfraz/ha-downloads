@@ -18,6 +18,8 @@ pub(crate) struct DurableState {
     #[serde(default)]
     pub defaults: NativeDefaults,
     pub requests: Vec<StoredRequest>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deletions: Vec<crate::media::deletion::StoredDeletion>,
 }
 
 /// Foreign IDs only. Native managers remain authoritative for rules and paths.
@@ -40,6 +42,7 @@ impl Default for DurableState {
             schema_version: 2,
             defaults: NativeDefaults::default(),
             requests: vec![],
+            deletions: vec![],
         }
     }
 }
@@ -127,6 +130,7 @@ fn decode(bytes: &[u8]) -> Result<(DurableState, bool), ApiErrorCode> {
                         .into_iter()
                         .map(StoredRequest::from)
                         .collect(),
+                    deletions: vec![],
                 },
                 true,
             ))

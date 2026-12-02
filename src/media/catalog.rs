@@ -498,7 +498,10 @@ pub(crate) fn media_key(item: &MediaItem) -> String {
         MediaItem::Series { tvdb_id, .. } => format!("series:{:010}", tvdb_id.get()),
     }
 }
-fn movie_item(movie: UpMovie, request: RequestAvailability) -> Result<MediaItem, ApiErrorCode> {
+pub(crate) fn movie_item(
+    movie: UpMovie,
+    request: RequestAvailability,
+) -> Result<MediaItem, ApiErrorCode> {
     let id = TmdbId::try_from(movie.tmdb_id).map_err(|_| ApiErrorCode::InvalidUpstreamResponse)?;
     let library = if movie.id == 0 {
         LibraryState::NotAdded
@@ -525,7 +528,10 @@ fn movie_item(movie: UpMovie, request: RequestAvailability) -> Result<MediaItem,
         metadata: crate::media::details::movie_metadata(&movie),
     })
 }
-fn series_item(series: UpSeries, request: RequestAvailability) -> Result<MediaItem, ApiErrorCode> {
+pub(crate) fn series_item(
+    series: UpSeries,
+    request: RequestAvailability,
+) -> Result<MediaItem, ApiErrorCode> {
     let id = TvdbId::try_from(series.tvdb_id).map_err(|_| ApiErrorCode::InvalidUpstreamResponse)?;
     let library = if series.id == 0 {
         LibraryState::NotAdded

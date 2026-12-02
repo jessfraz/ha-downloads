@@ -69,7 +69,7 @@ macro_rules! uuid_id {
         impl FromStr for $name {type Err=&'static str; fn from_str(v:&str)->Result<Self,Self::Err>{Self::try_from(v.to_owned())}}
     )+};
 }
-uuid_id!(ProfileId, RequestId);
+uuid_id!(ProfileId, RequestId, LibraryDeletionId);
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(transparent)]
@@ -205,6 +205,26 @@ string_enum!(SearchKind{All=>"all",Movie=>"movie",Series=>"series"});
 string_enum!(Component{Radarr=>"radarr",Sonarr=>"sonarr",Prowlarr=>"prowlarr",Sabnzbd=>"sabnzbd",Vpn=>"vpn",Firewall=>"firewall",Dns=>"dns",Storage=>"storage",Plex=>"plex"});
 string_enum!(Operation{RequestMovie=>"request_movie",RequestSeries=>"request_series",Transfer=>"transfer",ImportMovie=>"import_movie",ImportSeries=>"import_series"});
 string_enum!(Freshness{Fresh=>"fresh",Stale=>"stale"});
+string_enum!(LibraryStatus{Imported=>"imported",Partial=>"partial",InProgress=>"in_progress",Waiting=>"waiting",Attention=>"attention",Unverified=>"unverified"});
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LibraryQuery {
+    pub limit: Option<u32>,
+    pub page_token: Option<String>,
+    pub status: Option<LibraryStatus>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+pub struct LibraryEntry {
+    pub status: LibraryStatus,
+    pub media: MediaItem,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+pub struct LibraryPage {
+    pub items: Vec<LibraryEntry>,
+    pub next_page: Option<String>,
+    pub counts: std::collections::BTreeMap<LibraryStatus, u32>,
+    pub coverage: Vec<SourceCoverage>,
+}
 string_enum!(CoverageState{Available=>"available",Unavailable=>"unavailable",Unsupported=>"unsupported",Partial=>"partial"});
 string_enum!(MinimumAvailability{Announced=>"announced",InCinemas=>"in_cinemas",Released=>"released"});
 string_enum!(SeriesType{Standard=>"standard",Daily=>"daily",Anime=>"anime"});
@@ -220,7 +240,7 @@ string_enum!(ReadinessState{Ready=>"ready",Blocked=>"blocked"});
 string_enum!(AcquisitionBlock{ImportFailed=>"import_failed",DownloadFailed=>"download_failed",ReleaseRejected=>"release_rejected",Unknown=>"unknown"});
 string_enum!(RequestEffect{Added=>"added",AlreadyManaged=>"already_managed",AlreadySatisfied=>"already_satisfied"});
 string_enum!(ReconciliationReason{UpstreamOutcomeUnknown=>"upstream_outcome_unknown",DependencyUnavailable=>"dependency_unavailable",RestartedDuringWrite=>"restarted_during_write"});
-string_enum!(ApiErrorCode{AuthenticationRequired=>"authentication_required",InvalidArguments=>"invalid_arguments",PermissionDenied=>"permission_denied",NotFound=>"not_found",NotConfigured=>"not_configured",NativeSettingsRequired=>"native_settings_required",UpstreamUnavailable=>"upstream_unavailable",InvalidUpstreamResponse=>"invalid_upstream_response",ExistingSettingsConflict=>"existing_settings_conflict",IdempotencyConflict=>"idempotency_conflict",InvalidScope=>"invalid_scope",PreconditionRequired=>"precondition_required",UnsupportedTransportOperation=>"unsupported_transport_operation"});
+string_enum!(ApiErrorCode{AuthenticationRequired=>"authentication_required",InvalidArguments=>"invalid_arguments",PermissionDenied=>"permission_denied",NotFound=>"not_found",NotConfigured=>"not_configured",NativeSettingsRequired=>"native_settings_required",UpstreamUnavailable=>"upstream_unavailable",InvalidUpstreamResponse=>"invalid_upstream_response",ExistingSettingsConflict=>"existing_settings_conflict",IdempotencyConflict=>"idempotency_conflict",InvalidScope=>"invalid_scope",PreconditionRequired=>"precondition_required",UnsupportedTransportOperation=>"unsupported_transport_operation",UnsafeLibraryFolder=>"unsafe_library_folder",LibraryDownloadActive=>"library_download_active",LibraryReviewChanged=>"library_review_changed",LibraryTitleDeleted=>"library_title_deleted"});
 string_enum!(DownloadStatus{Queued=>"queued",Paused=>"paused",Downloading=>"downloading",Completed=>"completed",Failed=>"failed",Unknown=>"unknown"});
 string_enum!(DownloadProtocol{Usenet=>"usenet",Torrent=>"torrent",Unknown=>"unknown"});
 string_enum!(DownloadImportStatus{NotStarted=>"not_started",Pending=>"pending",Importing=>"importing",Imported=>"imported",Failed=>"failed",Unknown=>"unknown"});

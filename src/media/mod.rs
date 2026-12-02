@@ -1,11 +1,13 @@
 mod catalog;
 #[cfg(unix)]
 pub(crate) mod credentials;
+mod deletion;
 mod details;
 pub mod discovery;
 mod health;
 pub mod http;
 mod imports;
+mod library;
 pub mod model;
 mod native;
 mod plex;

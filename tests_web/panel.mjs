@@ -74,6 +74,7 @@ async function panel(t, initialStatus = readyStatus(), options = {}) {
     const responses = {
       system: { version: "0.1.5", capabilities: { read: true, request: true, admin: true }, transport: "ingress", credential_role: "administrator" },
       "health/stack": { generated_at_unix_ms: now, components: [], readiness: [{ operation: "transfer", state: fixture.status.state === "ready" ? "ready" : "blocked", reasons: fixture.status.state === "ready" ? [] : ["protection_unverified"], expires_at_unix_ms: now + 60000 }] },
+      library: { items: [], next_page: null, counts: {}, coverage },
       movies: { items: [], next_page: null, coverage }, series: { items: [], next_page: null, coverage },
       queue: { items: [], next_page: null, coverage }, requests: { items: [], next_page: null, coverage },
     };
@@ -444,4 +445,20 @@ test("collapsed connection details do not silence announcements and setup guidan
   await heading(page, "Set up your VPN");
   assert.equal(await page.locator("#stack-health-toggle").getAttribute("aria-expanded"), "true");
   assert.equal(await page.locator(".protection-details").evaluate((element) => element.open), true);
+  fixture.status = readyStatus();
+  await page.clock.fastForward(15000);
+  await page.waitForFunction(() => document.querySelector("#connection-title").textContent === "Connected and protected");
+  await page.locator("#stack-health-toggle[aria-expanded=false]").waitFor();
+  assert.equal(await page.locator(".protection-details").evaluate(element => element.open), false);
+
+  await page.locator("#stack-health-toggle").click();
+  await page.locator(".protection-details > summary").click();
+  fixture.status = setupStatus();
+  await refresh(page);
+  await heading(page, "Set up your VPN");
+  fixture.status = readyStatus();
+  await page.clock.fastForward(5000);
+  await heading(page, "Connected and protected");
+  assert.equal(await page.locator("#stack-health-toggle").getAttribute("aria-expanded"), "true");
+  assert.equal(await page.locator(".protection-details").evaluate(element => element.open), true);
 });

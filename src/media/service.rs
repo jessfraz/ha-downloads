@@ -45,6 +45,7 @@ pub struct MediaService {
     pub(crate) operations: Mutex<()>,
     pub(crate) egress: crate::media::upstream::EgressBoundary,
     pub(crate) updates: crate::media::supervisor::UpdateSource,
+    pub(crate) library_mount: PathBuf,
     accepting: AtomicBool,
 }
 impl MediaService {
@@ -57,6 +58,14 @@ impl MediaService {
         config
             .validate("")
             .map_err(|_| ApiErrorCode::InvalidArguments)?;
+        #[cfg(test)]
+        let library_mount = directory
+            .parent()
+            .and_then(|parent| parent.canonicalize().ok())
+            .ok_or(ApiErrorCode::InvalidArguments)?
+            .join("library-fixture");
+        #[cfg(not(test))]
+        let library_mount = PathBuf::from("/media");
         let store = Store::open(directory).await?;
         let egress = crate::media::upstream::EgressBoundary::new(local_subnets, status.clone())?;
         Ok(Arc::new(Self {
@@ -72,6 +81,7 @@ impl MediaService {
             accepting: AtomicBool::new(true),
             egress,
             updates: crate::media::supervisor::UpdateSource::from_environment(),
+            library_mount,
         }))
     }
     pub fn stop_accepting(&self) {
