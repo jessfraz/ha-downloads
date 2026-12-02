@@ -167,14 +167,28 @@ impl MediaService {
         limit: Option<u32>,
         token: Option<&str>,
     ) -> Result<Page<RequestRecord>, ApiErrorCode> {
-        let items = self
-            .store
-            .snapshot()
-            .await
+        let snapshot = self.store.snapshot().await;
+        // Keep old idempotency keys durable while Activity shows the current request.
+        let mut removed = std::collections::BTreeMap::new();
+        for (identity, count) in snapshot
+            .deletions
+            .iter()
+            .filter_map(|row| row.removed_title())
+        {
+            let latest = removed.entry(identity).or_insert(count);
+            *latest = (*latest).max(count);
+        }
+        let items = snapshot
             .requests
             .into_iter()
-            .filter(|r| r.actor == actor || admin)
-            .map(|r| r.record)
+            .enumerate()
+            .filter(|(_, r)| r.actor == actor || admin)
+            .filter(|(index, r)| {
+                removed
+                    .get(&r.record.input.identity())
+                    .is_none_or(|count| index >= count)
+            })
+            .map(|(_, r)| r.record)
             .collect();
         page(
             items,

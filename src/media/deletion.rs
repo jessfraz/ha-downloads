@@ -23,7 +23,7 @@ pub enum LibraryDeletionState {
     Reviewed,
     CheckingNative,
     CheckingStorage,
-    CheckingExclusion,
+    #[serde(alias = "checking_exclusion")]
     CheckingPlex,
     Complete,
     Rejected,
@@ -47,15 +47,37 @@ pub(crate) struct StoredDeletion {
     actor: String,
     record: LibraryDeletion,
     target: Target,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    removed_request_count: Option<usize>,
 }
 
 impl StoredDeletion {
     pub(crate) fn prevents_requests(&self, identity: &MediaIdentity) -> bool {
         self.record.identity == *identity
-            && !matches!(
+            && matches!(
                 self.record.state,
-                LibraryDeletionState::Reviewed | LibraryDeletionState::Rejected
+                LibraryDeletionState::CheckingNative | LibraryDeletionState::CheckingStorage
             )
+    }
+
+    pub(crate) fn removed_title(&self) -> Option<(&MediaIdentity, usize)> {
+        self.removed_request_count
+            .map(|count| (&self.record.identity, count))
+    }
+
+    pub(crate) fn migrate_activity_cutoff(&mut self, request_count: usize) -> bool {
+        if self.removed_request_count.is_none()
+            && matches!(
+                self.record.state,
+                LibraryDeletionState::CheckingPlex | LibraryDeletionState::Complete
+            )
+        {
+            // Version 0.6 blocked all new requests for a removed title. Every
+            // request currently in that journal predates reopening the title.
+            self.removed_request_count = Some(request_count);
+            return true;
+        }
+        false
     }
 }
 
@@ -87,8 +109,6 @@ struct Candidate {
 struct LibrarySource {
     manager: ManagerId,
     collection: &'static str,
-    exclusion_query: &'static str,
-    exclusion_collection: &'static str,
 }
 
 impl LibrarySource {
@@ -97,31 +117,11 @@ impl LibrarySource {
             MediaIdentity::Movie { .. } => Self {
                 manager: ManagerId::Radarr,
                 collection: "movie",
-                exclusion_query: "addImportExclusion",
-                exclusion_collection: "exclusions",
             },
             MediaIdentity::Series { .. } => Self {
                 manager: ManagerId::Sonarr,
                 collection: "series",
-                exclusion_query: "addImportListExclusion",
-                exclusion_collection: "importlistexclusion",
             },
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Exclusion {
-    tmdb_id: Option<TmdbId>,
-    tvdb_id: Option<TvdbId>,
-}
-
-impl Exclusion {
-    fn matches(&self, identity: &MediaIdentity) -> bool {
-        match identity {
-            MediaIdentity::Movie { tmdb_id } => self.tmdb_id == Some(*tmdb_id),
-            MediaIdentity::Series { tvdb_id } => self.tvdb_id == Some(*tvdb_id),
         }
     }
 }
@@ -182,6 +182,7 @@ impl MediaService {
                     actor: actor.into(),
                     record: record.clone(),
                     target,
+                    removed_request_count: None,
                 });
                 Ok(record)
             })
@@ -192,6 +193,21 @@ impl MediaService {
         &self,
         actor: &str,
         id: &LibraryDeletionId,
+    ) -> Result<LibraryDeletion, ApiErrorCode> {
+        self.check_deletion(id, Some(actor)).await
+    }
+
+    pub async fn deletion_status(
+        &self,
+        id: &LibraryDeletionId,
+    ) -> Result<LibraryDeletion, ApiErrorCode> {
+        self.check_deletion(id, None).await
+    }
+
+    async fn check_deletion(
+        &self,
+        id: &LibraryDeletionId,
+        confirming_actor: Option<&str>,
     ) -> Result<LibraryDeletion, ApiErrorCode> {
         let _guard = self.operations.lock().await;
         let snapshot = self.store.snapshot().await;
@@ -217,6 +233,9 @@ impl MediaService {
             return Err(ApiErrorCode::LibraryReviewChanged);
         }
         if saved.record.state == LibraryDeletionState::Reviewed {
+            let Some(actor) = confirming_actor else {
+                return Ok(saved.record);
+            };
             if saved.actor != actor {
                 return Err(ApiErrorCode::PermissionDenied);
             }
@@ -244,7 +263,7 @@ impl MediaService {
             // A lost response leaves a durable readback operation. Retrying an
             // approved receipt never issues a second native DELETE.
             if matches!(
-                manager.delete_title(&route, source.exclusion_query).await,
+                manager.delete_title(&route).await,
                 TitleDeleteAttempt::Rejected
             ) {
                 self.set_deletion_state(id, LibraryDeletionState::Rejected)
@@ -253,21 +272,28 @@ impl MediaService {
                 return Ok(saved.record);
             }
         }
-        let observed = self
-            .native_removal(identity, &source, &saved.target, &route)
-            .await
-            .unwrap_or(LibraryDeletionState::CheckingNative);
-        if observed != saved.record.state {
-            self.set_deletion_state(id, observed).await?;
-            saved.record.state = observed;
-        }
-        if observed != LibraryDeletionState::CheckingPlex {
-            return Ok(saved.record);
+        // Once the native title and its folder are gone, a later request owns any
+        // replacement. An old receipt must never inspect or refresh the new copy.
+        let entering_plex = saved.record.state != LibraryDeletionState::CheckingPlex;
+        if entering_plex {
+            let observed = self.native_removal(&source, &saved.target, &route).await?;
+            if observed != saved.record.state {
+                self.set_deletion_state(id, observed).await?;
+                saved.record.state = observed;
+            }
+            if observed != LibraryDeletionState::CheckingPlex {
+                return Ok(saved.record);
+            }
         }
         if !self.config.plex.url.is_empty()
             && let Ok(plex) = Plex::new(&self.config.plex, &self.egress)
             && plex
-                .confirm_title_removed(identity, &saved.target.folder, &saved.target.root)
+                .confirm_title_removed(
+                    identity,
+                    &saved.target.folder,
+                    &saved.target.root,
+                    entering_plex,
+                )
                 .await
                 == Ok(true)
         {
@@ -290,6 +316,11 @@ impl MediaService {
                     .iter_mut()
                     .find(|row| &row.record.id == id)
                     .ok_or(ApiErrorCode::NotFound)?;
+                if state == LibraryDeletionState::CheckingPlex {
+                    // The idempotency journal is append-only. Capture its length while
+                    // the native-removal lock still excludes replacement requests.
+                    saved.removed_request_count = Some(journal.requests.len());
+                }
                 saved.record.state = state;
                 Ok(())
             })
@@ -438,7 +469,6 @@ impl MediaService {
 
     async fn native_removal(
         &self,
-        identity: &MediaIdentity,
         source: &LibrarySource,
         target: &Target,
         route: &str,
@@ -462,15 +492,7 @@ impl MediaService {
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(_) => return Ok(LibraryDeletionState::CheckingNative),
         }
-        let excluded = manager
-            .get::<Vec<Exclusion>>(source.exclusion_collection, &[])
-            .await
-            .is_ok_and(|entries| entries.iter().any(|entry| entry.matches(identity)));
-        Ok(if excluded {
-            LibraryDeletionState::CheckingPlex
-        } else {
-            LibraryDeletionState::CheckingExclusion
-        })
+        Ok(LibraryDeletionState::CheckingPlex)
     }
 }
 

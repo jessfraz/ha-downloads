@@ -555,7 +555,7 @@ async fn handle_native(mut stream: TcpStream, state: Arc<Mutex<NativeState>>) {
                 serde_json::from_slice(&input[header_end..header_end + size]).unwrap();
             assert_eq!(add.tvdb_id, 78804);
             assert!(add.monitored);
-            assert_eq!(add.add_options.monitor, "skip");
+            assert_eq!(add.add_options.monitor, if add.monitor_new_items == "all" { "future" } else { "skip" });
             assert!(!add.add_options.search_for_missing_episodes);
             assert!(!add.add_options.search_for_cutoff_unmet_episodes);
             guard.add_count += 1;
@@ -3232,13 +3232,13 @@ async fn title_deletion_keeps_siblings_and_reconciles_a_lost_native_response() {
             MediaIdentity::Movie { .. } => (
                 "movie",
                 "/api/v3/movie/15",
-                "deleteFiles=true&addImportExclusion=true",
+                "deleteFiles=true",
                 "tmdb://14337",
             ),
             MediaIdentity::Series { .. } => (
                 "show",
                 "/api/v3/series/15",
-                "deleteFiles=true&addImportListExclusion=true",
+                "deleteFiles=true",
                 "tvdb://78804",
             ),
         };
@@ -3263,11 +3263,14 @@ async fn title_deletion_keeps_siblings_and_reconciles_a_lost_native_response() {
                 MediaIdentity::Movie { .. } => {
                     let mut movie = native_movie(15, 1);
                     movie.path = folder.to_str().unwrap().into();
+                    movie.root_folder_path = root.to_str().unwrap().into();
                     native.movie = Some(movie);
                 }
                 MediaIdentity::Series { .. } => {
                     let mut series = native_series(15);
                     series.path = folder.to_str().unwrap().into();
+                    series.root_folder_path = root.to_str().unwrap().into();
+                    series.monitor_new_items = "all".into();
                     native.series = Some(series);
                 }
             }
@@ -3320,6 +3323,67 @@ async fn title_deletion_keeps_siblings_and_reconciles_a_lost_native_response() {
             "{}/api/v1/library-deletions/confirm/{}",
             fixture.url, review.id
         );
+        let status_url = format!(
+            "{}/api/v1/library-deletions/status/{}",
+            fixture.url, review.id
+        );
+        assert_eq!(
+            fixture
+                .client
+                .get(&status_url)
+                .bearer_auth(REQUESTER)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        let inspected: LibraryDeletion = fixture
+            .client
+            .get(&status_url)
+            .bearer_auth(ADMIN)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(inspected, review);
+        assert!(folder.join("video.en.srt").exists());
+        let prior_request = match &identity {
+            MediaIdentity::Movie { tmdb_id } => CreateRequest::Movie {
+                tmdb_id: *tmdb_id,
+                intent: MovieIntent::MonitorOnly {},
+            },
+            MediaIdentity::Series { .. } => request.clone(),
+        };
+        let response = fixture
+            .submit(
+                &prior_request,
+                "request-between-review-and-delete",
+                REQUESTER,
+            )
+            .await;
+        assert!(
+            response.status().is_success(),
+            "could not prepare the previous {kind} request: {}",
+            response.text().await.unwrap()
+        );
+        let original: RequestRecord = response.json().await.unwrap();
+        fixture.start_worker();
+        fixture.applied(&original.id).await;
+        fixture.stop_worker().await;
+        let history = |fixture: &Harness| {
+            fixture
+                .client
+                .get(format!("{}/api/v1/requests", fixture.url))
+                .bearer_auth(REQUESTER)
+                .send()
+        };
+        let before: Page<RequestRecord> = history(&fixture).await.unwrap().json().await.unwrap();
+        assert_eq!(before.items.len(), 1);
         let prior = root.join("Old inode");
         tokio::fs::rename(&folder, &prior).await.unwrap();
         tokio::fs::create_dir(&folder).await.unwrap();
@@ -3350,7 +3414,11 @@ async fn title_deletion_keeps_siblings_and_reconciles_a_lost_native_response() {
             assert_eq!(first.state, LibraryDeletionState::CheckingStorage);
             assert!(folder.join("video.en.srt").exists());
             tokio::fs::remove_dir_all(&folder).await.unwrap();
-            first = confirm_once()
+            first = fixture
+                .client
+                .get(&status_url)
+                .bearer_auth(ADMIN)
+                .send()
                 .await
                 .unwrap()
                 .error_for_status()
@@ -3365,6 +3433,64 @@ async fn title_deletion_keeps_siblings_and_reconciles_a_lost_native_response() {
             tokio::fs::read(sibling.join("video.mkv")).await.unwrap(),
             b"keep this"
         );
+        if kind == "movie" {
+            // Version 0.6 saved the native target but no Activity cutoff. Round-trip
+            // the old on-disk shape and open it with the same code as an upgrade.
+            #[derive(serde::Deserialize, serde::Serialize)]
+            struct PreviousDeletion {
+                actor: String,
+                record: LibraryDeletion,
+                target: std::collections::BTreeMap<String, serde_json::Value>,
+            }
+            #[derive(serde::Deserialize, serde::Serialize)]
+            struct PreviousJournal {
+                schema_version: u32,
+                defaults: crate::media::store::NativeDefaults,
+                requests: Vec<crate::media::store::StoredRequest>,
+                deletions: Vec<PreviousDeletion>,
+            }
+            let journal_path = fixture.directory.path().join("media/journal.json");
+            let old: PreviousJournal =
+                serde_json::from_slice(&tokio::fs::read(&journal_path).await.unwrap()).unwrap();
+            tokio::fs::write(journal_path, serde_json::to_vec(&old).unwrap())
+                .await
+                .unwrap();
+            fixture.restart().await;
+            fixture.stop_worker().await;
+        }
+        let hidden: Page<RequestRecord> = history(&fixture).await.unwrap().json().await.unwrap();
+        assert!(
+            hidden.items.is_empty(),
+            "the removed native title stays out of Activity"
+        );
+        let replay: RequestRecord = fixture
+            .submit(
+                &prior_request,
+                "request-between-review-and-delete",
+                REQUESTER,
+            )
+            .await
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            replay.id, original.id,
+            "old key retained the original receipt"
+        );
+        let replacement: RequestRecord = fixture
+            .submit(&request, "unique-reacquisition-key", REQUESTER)
+            .await
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_ne!(original.id, replacement.id);
+        let current: Page<RequestRecord> = history(&fixture).await.unwrap().json().await.unwrap();
+        assert_eq!(current.items.len(), 1);
+        assert_eq!(current.items[0].id, replacement.id);
         fixture.restart().await;
         let confirm = format!(
             "{}/api/v1/library-deletions/confirm/{}",
@@ -3393,7 +3519,7 @@ async fn title_deletion_keeps_siblings_and_reconciles_a_lost_native_response() {
                 .submit(&request, "unique-reacquisition-key", REQUESTER)
                 .await
                 .status(),
-            409
+            202
         );
         {
             let native = fixture.native.state.lock().await;

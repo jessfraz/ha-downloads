@@ -158,17 +158,59 @@ body:has(.media-dialog[open]){overflow:hidden}
 
 @media (max-width: 360px) { .status-grid { grid-template-columns: 1fr; } }
 
-.library-filters { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 16px; }
-.library-filter { min-height:44px; padding:6px 12px; border:1px solid var(--line); border-radius:8px; background:var(--surface); color:var(--ink); font:inherit; cursor:pointer; }
-.library-filter[aria-pressed="true"] { color:var(--on-accent); background:var(--accent); border-color:var(--accent); }
-.library-status { flex:none; max-width:38%; padding:4px 8px; border-radius:6px; font-size:.75rem; line-height:1.4; font-weight:600; color:var(--muted); background:var(--soft); }
-.library-status[data-status="imported"] { color:light-dark(#1b5635,#a5e8b9); background:light-dark(#e4f3e9,#213e30); }
-.library-status[data-status="waiting"] { color:light-dark(#684600,#f5d57e); background:light-dark(#fff1c8,#473a1c); }
-.library-status:is([data-status="in_progress"],[data-status="partial"]) { color:light-dark(#184c79,#b6d9fb); background:light-dark(#e5f1fc,#263c52); }
-.library-status[data-status="attention"] { color:light-dark(#852820,#ffbbb2); background:light-dark(#fae6e2,#532c29); }
+/* Shipments uses this palette for status filters, row stripes and badges. */
+.library-filters { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 16px; }
+.library-filter, .library-row {
+  --status-ink:light-dark(#5f6266,#b9bbbe);
+  --status-fill:light-dark(#f0f0ee,#26272a);
+  --status-line:light-dark(#c4c5c2,#55585c);
+}
+[data-status="imported"] {
+  --status-ink:light-dark(#24623b,#b3ddbb);
+  --status-fill:light-dark(#e8f4eb,#264330);
+  --status-line:light-dark(#8ebc98,#639671);
+}
+[data-status="partial"] {
+  --status-ink:light-dark(#73509b,#d5bdf3);
+  --status-fill:light-dark(#f1eafa,#392c4a);
+  --status-line:light-dark(#baa3d4,#9474b9);
+}
+[data-status="in_progress"] {
+  --status-ink:light-dark(#285c97,#b4d0f8);
+  --status-fill:light-dark(#eaf1fb,#233954);
+  --status-line:light-dark(#95b7e0,#517ba8);
+}
+[data-status="waiting"] {
+  --status-ink:light-dark(#875506,#f6d48e);
+  --status-fill:light-dark(#fff3d7,#46391e);
+  --status-line:light-dark(#d9b25e,#a68b45);
+}
+[data-status="attention"] {
+  --status-ink:light-dark(#a63b3b,#f0b0b0);
+  --status-fill:light-dark(#fcecec,#4c2d30);
+  --status-line:light-dark(#d6a0a0,#a16565);
+}
+.library-filter {
+  min-height:44px; padding:6px 12px; border:1px solid var(--line); border-top:3px solid var(--status-line);
+  border-radius:8px; background:var(--surface); color:var(--status-ink); font:inherit; font-size:.85rem; font-weight:600; cursor:pointer;
+}
+.library-filter[aria-pressed="true"] {
+  background:var(--status-fill); border-color:var(--status-line); box-shadow:0 0 0 1px var(--status-line);
+  text-decoration:underline; text-underline-offset:3px;
+}
+@media (hover:hover) and (pointer:fine) {
+  .library-filter:hover { background:var(--status-fill); }
+}
+.library-filter:focus-visible, .library-delete-button:focus-visible, .library-deletion-actions button:focus-visible {
+  outline:2px solid var(--focus); outline-offset:3px;
+}
+.library-row { border-inline-start:3px solid var(--status-line); }
+.library-status {
+  flex:none; max-width:38%; padding:4px 8px; border-radius:6px; font-size:.75rem;
+  line-height:1.4; font-weight:600; color:var(--status-ink); background:var(--status-fill);
+}
 
 .library-deletion-section{margin-top:24px;padding-top:12px;border-top:1px solid var(--line)}
-.library-delete-link{color:light-dark(#ab2734,#ff9eaa);font-weight:600}
 .library-deletion-dialog{width:min(460px,calc(100% - 32px));padding:24px}
 .library-deletion-dialog h2{margin:0 0 12px;font-size:1.25rem}
 .library-deletion-dialog p{margin:0 0 12px;line-height:1.5}
@@ -176,5 +218,5 @@ body:has(.media-dialog[open]){overflow:hidden}
 .library-deletion-status:empty,.library-deletion-folder:empty{display:none}
 .library-deletion-status{font-size:.86rem;color:var(--warning)}
 .library-deletion-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px;margin-top:20px}
-.library-delete-button{min-height:44px;padding:8px 14px;border:0;border-radius:var(--control-radius,8px);background:light-dark(#ab2734,#ff9eaa);color:light-dark(#fff,#381018);font:inherit;font-weight:600;cursor:pointer}
+.library-delete-button{min-height:44px;padding:8px 14px;border:0;border-radius:var(--control-radius,8px);background:light-dark(#ad2635,#b82e3e);color:#fff;font:inherit;font-weight:600;cursor:pointer}
 .library-delete-button:disabled{opacity:.6;cursor:default}

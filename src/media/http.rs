@@ -678,6 +678,18 @@ async fn endpoint_preview_deletion(
         .map_err(error)?))
 }
 
+#[endpoint {method=GET,path="/api/v1/library-deletions/status/{id}",tags=["media"]}]
+async fn endpoint_deletion_status(
+    r: RequestContext<Arc<Context>>,
+    path: Path<LibraryDeletionPath>,
+) -> Result<ApiOk<LibraryDeletion>, HttpError> {
+    authorize(&r, false, true, false)?;
+    Ok(ok(service(&r)?
+        .deletion_status(&path.into_inner().id)
+        .await
+        .map_err(error)?))
+}
+
 #[endpoint {method=POST,path="/api/v1/library-deletions/confirm/{id}",tags=["media"]}]
 async fn endpoint_confirm_deletion(
     r: RequestContext<Arc<Context>>,
@@ -693,6 +705,7 @@ async fn endpoint_confirm_deletion(
 pub fn register(api: &mut ApiDescription<Arc<Context>>) -> anyhow::Result<()> {
     api.register(endpoint_preview_deletion)?;
     api.register(endpoint_confirm_deletion)?;
+    api.register(endpoint_deletion_status)?;
     api.register(endpoint_system)?;
     api.register(endpoint_health)?;
     api.register(endpoint_component_health)?;

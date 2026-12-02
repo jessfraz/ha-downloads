@@ -1,4 +1,4 @@
-import { createImageLoader, dismissOnBackdrop, setButtonBusy } from "./app-kit.js";
+import { createAppNavigation, createImageLoader, dismissOnBackdrop, setButtonBusy } from "./app-kit.js";
 import { createLibraryDeletion } from "./library-deletion.js";
 import { shell } from "./shell.js";
 
@@ -392,17 +392,26 @@ const guidance = healthDisclosures();
   class ApiError extends Error {
     constructor(status, code) { super(errorMessages[code] || "Downloads could not complete this action."); this.status = status; this.code = code; }
   }
-  const libraryDeletion = createLibraryDeletion({ api, onLibraryChanged(media) {
-    state.libraryRows.delete(identity(media));
+  const libraryDeletion = createLibraryDeletion({ api, onChange(media, removed) {
+    if (removed) {
+      const key = identity(media);
+      state.library.delete(key);
+      state.libraryRows.delete(key);
+      for (const [id, record] of state.acceptedSelections) {
+        if (identity(record.input) === key) state.acceptedSelections.delete(id);
+      }
+      if (state.feedback?.identity === key) state.feedback = null;
+      if (state.view === "library") void loadLibrary();
+      if (state.selected && identity(state.selected) === key) void refreshOpenDetail();
+    }
     state.detailSignature = null;
     renderDetail();
-    if (state.view === "library") void loadLibrary();
   } });
   const state = {
     view: "search", kind: "all", query: "", search: [], searchNext: null, searchAbort: null, searchVersion: 0,
     selected: null, selectedVersion: 0, seasons: new Set(), mode: "search_now", detailBusy: false, detailVerified: false,
     system: null, health: null, scopedHealth: null, healthFailed: false,
-    library: new Map(), libraryNext: null, libraryRows: new Map(), libraryCounts: {}, libraryFilter: "", libraryAbort: null, queue: [], requests: [], imports: [],
+    library: new Map(), libraryNext: null, libraryRows: new Map(), libraryCounts: null, libraryFilter: "", libraryAbort: null, queue: [], requests: [], imports: [],
     queueNext: null, requestsNext: null, importsNext: null, importsLoaded: false, importsDepth: 1, importsLoading: false, libraryLoaded: false, activityLoaded: false, acceptedSelections: new Map(),
     feedback: null, pending: null, active: true, controllers: new Set(),
     detailOrigin: { view: "search", focusId: "search-tab" }, detailSignature: null, activitySignature: null,
@@ -421,63 +430,76 @@ const guidance = healthDisclosures();
   let refreshing = false;
   let closingModal = false;
 
-  const parentHashPrefix = "#downloads/";
-  let navigationParent = null;
-  try { if (window.parent !== window && window.parent.location.origin === location.origin) navigationParent = window.parent; } catch { /* Cross-origin embedding keeps its own route. */ }
-  function navigationLocation() {
-    const parentHash = navigationParent?.location.hash;
-    return navigationParent && (!parentHash || parentHash.startsWith(parentHashPrefix)) ? { host: navigationParent, embedded: true } : { host: window, embedded: false };
-  }
-  function navigationHash(navigation = navigationLocation()) {
-    const hash = navigation.host.location.hash;
-    return navigation.embedded ? hash ? `#/${hash.slice(parentHashPrefix.length)}` : location.hash : hash;
-  }
-  function navigationEntry(navigation = navigationLocation()) { return navigation.embedded ? navigation.host.history.state?.downloadsNavigation : navigation.host.history.state; }
-  function writeRoute(route, replace, navigation = navigationLocation()) {
-    const ownState = routeState(route), previous = navigation.host.history.state;
-    const entry = navigation.embedded ? { ...(previous && typeof previous === "object" && !Array.isArray(previous) ? previous : {}), downloadsNavigation: ownState } : ownState;
-    const hash = navigation.embedded ? parentHashPrefix + ownState.hash.slice(2) : ownState.hash;
-    // A fragment-only change leaves HA's route, query and unrelated state intact.
-    navigation.host.history[replace ? "replaceState" : "pushState"](entry, "", hash);
-  }
   const managerResourceId = /^(radarr|sonarr):([1-9][0-9]*)$/;
   const requestId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   function canonicalNumber(value) { return /^[1-9][0-9]*$/.test(value) && Number.isSafeInteger(Number(value)) && Number(value) <= 2147483647; }
   function validManagerResourceId(value) { const match = typeof value === "string" && managerResourceId.exec(value); return Boolean(match && canonicalNumber(match[2])); }
   function queueActionId(id) { return `activity-queue-${id.replace(":", "-")}-details`; }
   function targetKey(target) { return target ? JSON.stringify(target) : ""; }
-  function parseRoute(hash) {
-    const fallback = { view: "search", query: "", kind: "all", target: null };
-    if (!hash || hash === "#") return { route: fallback, invalid: false };
-    try {
-      if (hash.length > 4096 || /%(?![0-9a-f]{2})/i.test(hash)) throw new Error();
-      const [path, query = "", extra] = hash.slice(1).split("?");
-      if (extra !== undefined) throw new Error();
-      const parts = path.split("/");
-      if (parts.shift() !== "" || !["search", "library", "activity"].includes(parts[0])) throw new Error();
-      const view = parts.shift(), params = new URLSearchParams(query);
-      if ([...params.keys()].some((key) => !["q", "kind"].includes(key)) || new Set(params.keys()).size !== [...params.keys()].length) throw new Error();
-      const text = (params.get("q") || "").trim(), kind = params.get("kind") || "all";
-      if (text.length > 200 || /[\u0000-\u001f\u007f]/.test(text) || !["all", "movie", "series"].includes(kind)) throw new Error();
-      let target = null;
-      if (parts.length === 3 && parts[0] === "title" && ["movie", "series"].includes(parts[1]) && canonicalNumber(parts[2])) target = { kind: "title", mediaKind: parts[1], id: Number(parts[2]) };
-      else if (view === "activity" && parts.length === 2 && parts[0] === "download" && validManagerResourceId(decodeURIComponent(parts[1]))) target = { kind: "download", id: decodeURIComponent(parts[1]) };
-      else if (view === "activity" && parts.length === 2 && parts[0] === "request" && requestId.test(parts[1])) target = { kind: "request", id: parts[1].toLowerCase() };
-      else if (parts.length) throw new Error();
-      return { route: { view, query: text, kind, target }, invalid: false };
-    } catch { return { route: fallback, invalid: true }; }
+  const defaultRoute = () => ({ view: "search", kind: "all", status: "", target: null });
+  function parseRoute(path) {
+    if (path === "/") return defaultRoute();
+    const [view, ...parts] = path.slice(1).split("/");
+    if (!["search", "library", "activity"].includes(view)) return null;
+    const route = { ...defaultRoute(), view };
+    if (view === "search" && parts[0] === "kind" && ["movie", "series"].includes(parts[1])) {
+      route.kind = parts.splice(0, 2)[1];
+    } else if (view === "library" && parts[0] === "status" && Object.hasOwn(libraryLabels, parts[1])) {
+      route.status = parts.splice(0, 2)[1];
+    }
+    if (!parts.length) return route;
+    if (parts.length === 3 && parts[0] === "title" && ["movie", "series"].includes(parts[1]) && canonicalNumber(parts[2])) {
+      route.target = {kind: "title", mediaKind: parts[1], id: Number(parts[2])};
+    } else if (view === "activity" && parts.length === 2 && parts[0] === "download" && validManagerResourceId(parts[1].replace(/%3a/i, ":"))) {
+      route.target = {kind: "download", id: parts[1].replace(/%3a/i, ":")};
+    } else if (view === "activity" && parts.length === 2 && parts[0] === "request" && requestId.test(parts[1])) {
+      route.target = {kind: "request", id: parts[1].toLowerCase()};
+    } else return null;
+    return route;
   }
-  function routeHash(route) {
-    let path = `#/${route.view}`;
+  function routePath(route) {
+    let path = `/${route.view}`;
+    if (route.view === "search" && route.kind !== "all") path += `/kind/${route.kind}`;
+    if (route.view === "library" && route.status) path += `/status/${route.status}`;
     const target = route.target;
     if (target?.kind === "title") path += `/title/${target.mediaKind}/${target.id}`;
     else if (target) path += `/${target.kind}/${encodeURIComponent(target.id)}`;
-    const params = new URLSearchParams();
-    if (route.query) params.set("q", route.query);
-    if (route.kind !== "all") params.set("kind", route.kind);
-    return path + (params.size ? `?${params}` : "");
+    return path;
   }
-  function routeState(route) { return { downloadsRoute: 1, hash: routeHash(route), modal: route.target !== null }; }
+  // Older bookmarks held search text in the fragment. Read it into this page
+  // once and replace the address with a path containing only public route data.
+  let legacyAddress = false;
+  function legacyPath(path) {
+    const split = path.indexOf("?");
+    if (split === -1) return path || "/";
+    legacyAddress = true;
+    if (path.length > 4096 || /%(?![a-f\d]{2})/i.test(path)) return "/invalid";
+    const params = new URLSearchParams(path.slice(split + 1));
+    const keys = [...params.keys()];
+    const query = (params.get("q") || "").trim(), kind = params.get("kind") || "all";
+    const route = parseRoute(path.slice(0, split));
+    if (!route || keys.some(key => !["q","kind"].includes(key)) || new Set(keys).size !== keys.length ||
+        query.length > 200 || /[\u0000-\u001f\u007f]/.test(query) || !["all","movie","series"].includes(kind)) return "/invalid";
+    by("media-query").value = query;
+    if (route.view === "search") route.kind = kind;
+    return routePath(route);
+  }
+  const navigation = createAppNavigation({
+    scope: "downloads", parse: parseRoute, format: routePath,
+    fallback: () => ({...defaultRoute(), invalid: true}),
+    readLocal: url => legacyPath(url.hash.slice(1)),
+    readParent: (path, url) => {
+      if (path === "/" && url.hash.startsWith("#downloads/")) {
+        legacyAddress = true;
+        return legacyPath(url.hash.slice("#downloads".length));
+      }
+      return path;
+    },
+    render: (route, opener) => {
+      notice("navigation-notice", route.invalid ? "This Downloads link is not valid. Showing Search." : "");
+      applyRoute(route, opener?.id);
+    },
+  });
   function defaultOrigin(route) {
     if (route.target?.kind === "download") return queueActionId(route.target.id);
     if (route.target?.kind === "request") return `activity-request-${route.target.id}-details`;
@@ -485,38 +507,26 @@ const guidance = healthDisclosures();
     return `${route.view}-tab`;
   }
   function navigate(route, replace = false, focusId = null) {
-    const hash = routeHash(route);
-    if (hash !== navigationHash()) writeRoute(route, replace);
-    applyRoute(route, focusId);
-  }
-  function readLocation() {
-    const navigation = navigationLocation();
-    const { route, invalid } = parseRoute(navigationHash(navigation)), hash = routeHash(route);
-    const entry = navigationEntry(navigation);
-    const ownEntry = entry?.downloadsRoute === 1 && entry.hash === hash;
-    // A direct/reloaded external modal link needs its own underlying tab entry,
-    // so Back closes the modal instead of unexpectedly leaving Downloads.
-    if (route.target && !ownEntry) {
-      const base = { ...route, target: null };
-      writeRoute(base, true, navigation);
-      writeRoute(route, false, navigation);
-    } else if (!ownEntry || navigationHash(navigation) !== hash) writeRoute(route, true, navigation);
-    notice("navigation-notice", invalid ? "This Downloads link is not valid. Showing Search." : "");
-    applyRoute(route);
+    return navigation.go(route, {replace, opener: focusId ? by(focusId) : undefined});
   }
   function applyRoute(route, focusId = null) {
     const previous = state.route;
-    if (previous && routeHash(previous) === routeHash(route)) return;
+    if (previous && routePath(previous) === routePath(route)) return;
     // A typed query may still be waiting for its debounce when an existing
     // card or another tab is opened. It must not navigate over that selection.
     if (route.target || previous && previous.view !== route.view) clearTimeout(searchTimer);
     const targetChanged = targetKey(previous?.target) !== targetKey(route.target);
     const closing = previous?.target && !route.target;
-    state.route = route; state.query = route.query; state.kind = route.kind;
-    by("media-query").value = route.query;
-    for (const filter of document.querySelectorAll(".media-filter")) filter.setAttribute("aria-pressed", String(filter.dataset.kind === route.kind));
+    state.route = route;
+    if (route.view === "search") state.kind = route.kind;
+    if (route.view === "library" && state.libraryFilter !== route.status) {
+      state.libraryFilter = route.status;
+      state.libraryRows.clear(); state.libraryLoaded = false; state.libraryNext = null;
+      renderLibrary();
+    }
+    for (const filter of document.querySelectorAll(".media-filter")) filter.setAttribute("aria-pressed", String(filter.dataset.kind === state.kind));
     showView(route.view);
-    if (route.view === "search" && state.searchScope !== `${route.kind}:${route.query}`) search();
+    if (route.view === "search" && state.searchScope !== `${state.kind}:${by("media-query").value.trim()}`) search();
     if (route.target && (targetChanged || !by("media-dialog").open)) {
       state.modalAbort?.abort(); ++state.selectedVersion;
       state.selected = null; state.download = null; state.detailRequest = null; state.detailError = null;
@@ -541,9 +551,7 @@ const guidance = healthDisclosures();
   function closeDetails() {
     if (!state.route?.target || closingModal) return;
     closingModal = true;
-    const navigation = navigationLocation(), entry = navigationEntry(navigation);
-    if (entry?.downloadsRoute === 1 && entry.modal) navigation.host.history.back();
-    else navigate({ ...state.route, target: null }, true);
+    navigation.backTo({ ...state.route, target: null });
   }
   function selectMedia(media) {
     if (validIdentity(media)) navigate({ ...state.route, target: { kind: "title", mediaKind: media.kind, id: idOf(media) } }, false, document.activeElement?.id);
@@ -742,7 +750,7 @@ const guidance = healthDisclosures();
     if (state.pending && identity(state.pending.input) === identity(media)) return state.pending.posting ? "Submitting request" : "Request outcome unverified";
     if (!["unknown", "not_requested"].includes(media.acquisition.state)) return acquisitionLabel(media.acquisition);
     const record = latestReceipt(media);
-    if (!record) return acquisitionLabel(media.acquisition);
+    if (!record || (libraryDeletion.wasRemoved(media) && !state.acceptedSelections.has(record.id))) return acquisitionLabel(media.acquisition);
     if (record.submission.state === "applied") return record.submission.result?.effect === "already_satisfied" ? "Selection already satisfied in the manager" : record.submission.result?.search?.state === "queued" ? "Request accepted · search queued" : record.input.intent.mode === "monitor_only" ? "Monitoring configured" : "Request applied";
     return ({ pending: "Request accepted", applying: "Applying request", reconciling: "Checking request outcome", failed: "Request needs attention" })[record.submission.state] || acquisitionLabel(media.acquisition);
   }
@@ -1159,19 +1167,17 @@ const guidance = healthDisclosures();
   for (const [key,label] of [["", "All"], ...Object.entries(libraryLabels)]) {
     const control = button(label, "library-filter", () => {
       if (key === state.libraryFilter) return;
-      state.libraryFilter = key;
-      state.libraryNext = null;
-      state.libraryRows.clear();
-      state.libraryLoaded = false;
-      renderLibrary();
-      void loadLibrary();
+      navigate({ ...state.route, status: key, target: null });
     });
+    control.dataset.status = key || "all";
     control.setAttribute("aria-pressed", String(key === state.libraryFilter));
     by("library-filters").append(control);
     filters.set(key, control);
   }
   function mediaRow(media, status) {
-    const row = node("article", "media-row"); row.append(poster(media));
+    const row = node("article", "media-row library-row");
+    row.dataset.status = status;
+    row.append(poster(media));
     const copy = node("div", "media-row-copy");
     copy.append(node("h3", "", media.title), node("p", "", `${media.year || "Year unknown"} · ${media.kind === "movie" ? "Movie" : "TV show"}`));
     const progress = progressElement(media.acquisition, state.libraryStale.has(media.kind === "movie" ? "radarr" : "sonarr"));
@@ -1180,14 +1186,15 @@ const guidance = healthDisclosures();
     action.id = `library-${media.kind}-${idOf(media)}-details`;
     const label = status === "partial" || status === "unverified" ? libraryLabels[status] : acquisitionLabel(media.acquisition);
     const badge = node("span", "library-status", label);
-    badge.dataset.status = status;
     copy.append(action); row.append(copy, badge); return row;
   }
   function renderLibrary() {
     for (const [key,control] of filters) {
-      const count = key ? state.libraryCounts[key] || 0 : Object.values(state.libraryCounts).reduce((a,b)=>a+b,0);
       const label = key ? libraryLabels[key] : "All";
-      control.textContent = state.libraryLoaded ? `${label} (${count})` : label;
+      if (state.libraryCounts) {
+        const count = key ? state.libraryCounts[key] || 0 : Object.values(state.libraryCounts).reduce((sum, n) => sum + n, 0);
+        control.textContent = `${label} (${count})`;
+      }
       control.setAttribute("aria-pressed", String(key === state.libraryFilter));
     }
     by("library-list").replaceChildren(...[...state.libraryRows.values()].map(({media,status}) => mediaRow(media,status)));
@@ -1404,7 +1411,7 @@ const guidance = healthDisclosures();
     catch { if (!state.active) return; state.healthFailed = true; state.scopedHealth = null; }
     renderHealth(); await refreshScopedHealth();
   }
-  function changeView(view) { navigate({ ...state.route, view, query: by("media-query").value.trim(), target: null }); }
+  function changeView(view) { navigate({ view, kind: state.kind, status: state.libraryFilter, target: null }); }
   function showView(view) {
     state.view = view;
     for (const name of ["search", "library", "activity"]) { by(`${name}-tab`).setAttribute("aria-selected", String(name === view)); by(`${name}-tab`).tabIndex = name === view ? 0 : -1; by(`${name}-panel`).hidden = name !== view; }
@@ -1433,10 +1440,10 @@ const guidance = healthDisclosures();
   const unknownNotice = node("div", "media-notice"); unknownNotice.id = "unknown-request-notice"; unknownNotice.hidden = true; unknownNotice.setAttribute("role", "status");
   by("search-panel").parentElement.prepend(unknownNotice);
   const searchMore = button("Load more results", "media-secondary", () => search(true)); searchMore.id = "search-more"; searchMore.hidden = true; by("search-results-container").append(searchMore);
-  function searchRoute() { const route = { view: "search", query: by("media-query").value.trim(), kind: state.kind, target: null }; if (routeHash(route) === navigationHash()) search(); else navigate(route, true); }
+  function searchRoute() { if (state.route?.view === "search" && !state.route.target) void search(); }
   by("media-search-form").addEventListener("submit", (event) => { event.preventDefault(); clearTimeout(searchTimer); searchRoute(); });
   by("media-query").addEventListener("input", () => { clearTimeout(searchTimer); state.searchAbort?.abort(); ++state.searchVersion; searchTimer = setTimeout(searchRoute, 300); });
-  for (const filter of document.querySelectorAll(".media-filter")) filter.addEventListener("click", () => navigate({ view: "search", query: by("media-query").value.trim(), kind: filter.dataset.kind, target: null }, true));
+  for (const filter of document.querySelectorAll(".media-filter")) filter.addEventListener("click", () => navigate({ view: "search", kind: filter.dataset.kind, status: "", target: null }, true));
   const tabs = [...document.querySelectorAll(".media-tab")];
   for (const tab of tabs) {
     tab.addEventListener("click", () => changeView(tab.dataset.view));
@@ -1467,15 +1474,13 @@ const guidance = healthDisclosures();
   });
   dismissOnBackdrop(by("media-dialog"), closeDetails);
   by("media-detail-refresh").addEventListener("click", async () => { await refreshHealth(); await refreshOpenDetail(); });
-  function attachNavigation() {
-    for (const host of navigationParent ? [window, navigationParent] : [window]) { host.addEventListener("popstate", readLocation); host.addEventListener("hashchange", readLocation); }
-  }
-  function detachNavigation() {
-    for (const host of navigationParent ? [window, navigationParent] : [window]) { host.removeEventListener("popstate", readLocation); host.removeEventListener("hashchange", readLocation); }
-  }
-  // The parent outlives an ingress frame. Release its listeners on navigation,
-  // and reattach only if this document is restored from the back-forward cache.
-  window.addEventListener("pagehide", detachNavigation); window.addEventListener("pageshow", attachNavigation);
-  attachNavigation();
-  updateUnknownNotice(); readLocation(); expiryTimer = setInterval(renderHealth, 1000); initialize();
+  updateUnknownNotice();
+  navigation.start();
+  const initial = state.route;
+  if (initial?.target && !navigation.prefix && !history.state?.downloadsFrom) {
+    // A pasted standalone detail link has no underlying app history entry.
+    navigation.go({...initial, target: null}, {replace: true});
+    navigation.go(initial);
+  } else if (initial && (legacyAddress || (!navigation.prefix && !location.hash))) navigation.go(initial, {replace: true});
+  expiryTimer = setInterval(renderHealth, 1000); initialize();
 })();

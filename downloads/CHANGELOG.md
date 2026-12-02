@@ -1,3 +1,9 @@
+# 0.7.0
+
+- Bookmark Search, Library status filters, Activity, and title details through Home Assistant. Typed search text stays out of new links.
+- Library filters and title rows share status colors. Deletion requires a review and verifies the manager, storage, and Plex. Removed titles can be requested again without a permanent import exclusion.
+- Pending deletion status can be checked without submitting another deletion. The original request receipt remains available after its title leaves Activity.
+
 # 0.5.1
 
 - Support the native Radarr/Sonarr Transmission authentication handshake while

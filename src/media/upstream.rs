@@ -92,7 +92,7 @@ impl Upstream {
     pub fn configured(&self) -> bool {
         !self.connection.url.is_empty() && !self.connection.api_key.is_empty()
     }
-    pub(crate) async fn delete_title(&self, path: &str, exclusion: &str) -> TitleDeleteAttempt {
+    pub(crate) async fn delete_title(&self, path: &str) -> TitleDeleteAttempt {
         let Ok(url) = self.url(path) else {
             return TitleDeleteAttempt::Rejected;
         };
@@ -100,7 +100,7 @@ impl Upstream {
             .client
             .delete(url)
             .header("X-Api-Key", &*self.connection.api_key)
-            .query(&[("deleteFiles", "true"), (exclusion, "true")])
+            .query(&[("deleteFiles", "true")])
             .send()
             .await;
         match response {
