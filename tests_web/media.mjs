@@ -85,7 +85,7 @@ async function panel(t, options = {}) {
     if (value === undefined) return route.fulfill({ status: 404, json: { error_code: "not_found", message: "Not found" } });
     return route.fulfill({ json: value });
   });
-  const startUrl = options.hosted ? new URL("/app/fixture_downloads", base).href : base;
+  const startUrl = options.hosted ? new URL(options.sidebar ? "/f1c71000_downloads" : "/app/f1c71000_downloads", base).href : base;
   await page.goto(startUrl + (options.embedded ? "theme-host/?panel=downloads" : "") + (options.hash || ""));
   const app = options.embedded || options.hosted ? page.frameLocator("iframe") : page;
   await app.locator("#stack-health-label").filter({ hasText: "Download stack healthy" }).waitFor({ state: "attached" }); return { page, fixture, app };
@@ -765,7 +765,7 @@ test('Home Assistant panel paths restore the Library and Activity dialogs across
   await app.getByRole('button', { name: 'Refresh status', exact: true }).click();
   const origin = app.locator('#completed-radarr-31-details'); await origin.click();
   await app.getByRole('dialog', { name: 'Primer', exact: true }).waitFor();
-  const path = '/app/fixture_downloads/activity/title/movie/14337';
+  const path = '/app/f1c71000_downloads/activity/title/movie/14337';
   await page.waitForURL(url => url.pathname === path);
   assert.equal(new URL(page.url()).pathname, path);
   assert.equal(new URL(page.url()).hash, '');
@@ -776,7 +776,7 @@ test('Home Assistant panel paths restore the Library and Activity dialogs across
   await page.reload(); await app.getByRole('dialog', { name: 'Primer', exact: true }).waitFor();
   assert.equal(new URL(page.url()).pathname, path);
   await page.goBack(); await app.locator('#media-dialog').waitFor({ state: 'hidden' });
-  assert.equal(new URL(page.url()).pathname, '/app/fixture_downloads/activity');
+  assert.equal(new URL(page.url()).pathname, '/app/f1c71000_downloads/activity');
   assert.equal(await app.locator('#activity-tab').getAttribute('aria-selected'), 'true');
   await page.goForward(); await app.getByRole('dialog', { name: 'Primer', exact: true }).waitFor();
   assert.equal(new URL(page.url()).pathname, path);
@@ -784,12 +784,23 @@ test('Home Assistant panel paths restore the Library and Activity dialogs across
   assert.deepEqual(fixture.errors, []);
 });
 
+test('the registered sidebar entry writes its selected library filter into the outer URL', async (t) => {
+  const {page, app, fixture} = await panel(t, {hosted: true, sidebar: true});
+  await app.getByRole("tab", {name: "Library", exact: true}).click();
+  const filters = app.getByRole("group", {name: "Filter library by status"});
+  await filters.getByRole("button", {name: "Imported (1)", exact: true}).click();
+  await page.waitForURL(url => ["/f1c71000_downloads/library/status/imported", "/app/f1c71000_downloads/library/status/imported"].includes(url.pathname), {timeout: 5000});
+  await page.reload();
+  await app.getByRole("button", {name: "Imported (1)", exact: true, pressed: true}).waitFor();
+  assert.deepEqual(fixture.posts, []);
+});
+
 test('legacy Home Assistant bookmarks reopen the same record and discard search text from the address', async (t) => {
   const {page, app, fixture} = await panel(t, {hosted: true, hash: "#downloads/library/title/movie/14337?q=old+query"});
   await app.getByRole("dialog", {name: "Primer", exact: true}).waitFor();
-  await page.waitForURL(url => url.pathname === "/app/fixture_downloads/library/title/movie/14337" && !url.hash && !url.search);
+  await page.waitForURL(url => url.pathname === "/app/f1c71000_downloads/library/title/movie/14337" && !url.hash && !url.search);
   await app.getByRole("button", {name: "Close details", exact: true}).click();
-  await page.waitForURL(url => url.pathname === "/app/fixture_downloads/library");
+  await page.waitForURL(url => url.pathname === "/app/f1c71000_downloads/library");
   assert.deepEqual(fixture.posts, []);
 });
 

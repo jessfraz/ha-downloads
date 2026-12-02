@@ -8,7 +8,8 @@ from urllib.parse import urlsplit
 
 WEB_ROOT = Path(__file__).resolve().parents[1] / "web"
 INGRESS = "/api/hassio_ingress/browser-test/"
-PANEL = "/app/fixture_downloads"
+PANEL = "/app/f1c71000_downloads"
+SIDEBAR = "/f1c71000_downloads"
 PANEL_HTML = f"""<!doctype html>
 <iframe title="Downloads" src="{INGRESS}"></iframe>
 <script>
@@ -66,6 +67,9 @@ class FixtureHandler(BaseHTTPRequestHandler):
         relative = path.removeprefix(INGRESS)
         if path == PANEL or path.startswith(PANEL + "/"):
             content = PANEL_HTML
+            content_type = "text/html; charset=utf-8"
+        elif path == SIDEBAR or path.startswith(SIDEBAR + "/"):
+            content = PANEL_HTML.replace(PANEL.encode(), SIDEBAR.encode())
             content_type = "text/html; charset=utf-8"
         elif not path.startswith(INGRESS):
             self.send_error(404)
