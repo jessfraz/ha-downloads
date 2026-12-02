@@ -215,6 +215,16 @@ async fn javascript(r: RequestContext<Arc<Context>>) -> Result<Response<Body>, H
         "text/javascript; charset=utf-8",
     )
 }
+#[endpoint {method=GET,path="/library-deletion.js",tags=["web"]}]
+async fn library_deletion_script(
+    r: RequestContext<Arc<Context>>,
+) -> Result<Response<Body>, HttpError> {
+    web_access(&r)?;
+    content(
+        include_str!("../web/library-deletion.js").into(),
+        "text/javascript; charset=utf-8",
+    )
+}
 #[endpoint {method=GET,path="/app-kit.js",tags=["web"]}]
 async fn kit_script(r: RequestContext<Arc<Context>>) -> Result<Response<Body>, HttpError> {
     web_access(&r)?;
@@ -592,6 +602,7 @@ pub fn description() -> anyhow::Result<ApiDescription<Arc<Context>>> {
     api.register(readiness)?;
     api.register(index)?;
     api.register(javascript)?;
+    api.register(library_deletion_script)?;
     api.register(kit_script)?;
     api.register(kit_style)?;
     api.register(shell_script)?;

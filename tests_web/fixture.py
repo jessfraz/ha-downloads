@@ -30,6 +30,7 @@ ASSETS = {
     "": ("index.html", "text/html; charset=utf-8"),
     "style.css": ("style.css", "text/css; charset=utf-8"),
     "app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "library-deletion.js": ("library-deletion.js", "text/javascript; charset=utf-8"),
     "shell.js": ("shell.js", "text/javascript; charset=utf-8"),
     "app-kit.js": (UI_ROOT / "src/index.js", "text/javascript; charset=utf-8"),
     "app-kit.css": (UI_ROOT / "src/style.css", "text/css; charset=utf-8"),

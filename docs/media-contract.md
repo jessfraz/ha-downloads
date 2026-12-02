@@ -53,6 +53,11 @@ an explicit user-ID allowlist; administrators can request through ingress.
 - `GET /managers`: `{items:ManagerSummary[]}` with configured/available/version.
 - `GET /search?query=TEXT&kind=all|movie|series&limit=20&page_token=TOKEN`:
   `Page<MediaItem>`.
+- `GET /library?status=waiting&limit=20&page_token=TOKEN` lists movies and TV
+  shows together, ordered by status, title and identity. Omit `status` to see
+  all titles. Each row contains `media` and `status`. The `counts` object
+  describes all statuses across the available library before filtering or
+  pagination. Reuse a cursor only with its original status filter.
 - `GET /movies?limit=20&page_token=TOKEN`: movie library page.
 - `GET /movies/{tmdb_id}`: movie detail.
 - `GET /series?limit=20&page_token=TOKEN`: series library page.
@@ -228,3 +233,22 @@ The read-only `downloads.imports` action and `downloads__imports` Assist tool
 use the same bounded resource and existing user/exposure permissions. Neither
 requests media or changes settings. An inaccessible Plex library stays
 unverified even when the Plex server health check succeeds.
+
+### Delete a library title
+
+Administrators can open a managed title from Search, Library, or Activity and
+choose **Delete from library**. The review shows the exact title, year, and
+folder when present. An active download or unverified folder blocks deletion.
+
+- `POST /library-deletions/preview` accepts the movie’s `tmdb_id` or series’
+  `tvdb_id` in the same tagged identity shape used throughout this API.
+- `POST /library-deletions/confirm/{id}` confirms the reviewed title. A review
+  expires after five minutes and checks the manager record and folder again
+  before sending a single native delete. A repeated confirmation checks the
+  original result. A definitive rejection allows a fresh review.
+
+The native manager removes the title and any library folder, including its
+subtitles, and adds an import-list exclusion. Downloads preserves the receipt and
+blocks new automatic requests for that title. Plex is checked separately via
+scoped refresh and exact title readback. A pending Plex check remains visible
+until absence is confirmed.

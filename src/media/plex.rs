@@ -9,9 +9,9 @@ use crate::{
         upstream::{EgressBoundary, read_bytes},
     },
 };
-use reqwest::{Client, Url};
+use reqwest::{Client, Method, RequestBuilder, Url};
 use serde::{Deserialize, de::DeserializeOwned};
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
 pub(crate) struct ProofInput {
     pub guid: Option<String>,
@@ -32,7 +32,22 @@ struct Envelope<T> {
     container: T,
 }
 #[derive(Deserialize)]
-struct Sections {}
+struct Sections {
+    #[serde(default, rename = "Directory")]
+    directories: Vec<LibrarySection>,
+}
+#[derive(Deserialize)]
+struct LibrarySection {
+    key: Number,
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default, rename = "Location")]
+    locations: Vec<LibraryLocation>,
+}
+#[derive(Deserialize)]
+struct LibraryLocation {
+    path: String,
+}
 #[derive(Deserialize)]
 struct MetadataContainer {
     #[serde(default, rename = "Metadata")]
@@ -138,11 +153,12 @@ impl<'a> Plex<'a> {
                 .map_err(|_| UnavailableReason::Connection)?,
         })
     }
-    async fn get<T: DeserializeOwned>(
+    fn request(
         &self,
+        method: Method,
         path: &str,
         query: &[(&str, String)],
-    ) -> Result<T, UnavailableReason> {
+    ) -> Result<RequestBuilder, UnavailableReason> {
         let base = Url::parse(&format!("{}/", self.connection.url.trim_end_matches('/')))
             .map_err(|_| UnavailableReason::InvalidResponse)?;
         let url = base
@@ -153,7 +169,7 @@ impl<'a> Plex<'a> {
             .map_err(|_| UnavailableReason::Connection)?;
         let mut request = self
             .client
-            .get(url)
+            .request(method, url)
             .query(query)
             .header("Accept", "application/json")
             .header("X-Plex-Container-Start", "0")
@@ -161,6 +177,15 @@ impl<'a> Plex<'a> {
         if !self.connection.api_key.is_empty() {
             request = request.header("X-Plex-Token", &*self.connection.api_key);
         }
+        Ok(request)
+    }
+
+    async fn get<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<T, UnavailableReason> {
+        let request = self.request(Method::GET, path, query)?;
         let response = request.send().await.map_err(|error| {
             if error.is_timeout() {
                 UnavailableReason::Timeout
@@ -185,6 +210,81 @@ impl<'a> Plex<'a> {
         self.get::<Sections>("library/sections", &[])
             .await
             .map(|_| ())
+    }
+
+    pub(crate) async fn confirm_title_removed(
+        &self,
+        identity: &MediaIdentity,
+        folder: &Path,
+        root: &Path,
+    ) -> Result<bool, UnavailableReason> {
+        let (guid, kind, media_type) = match identity {
+            MediaIdentity::Movie { tmdb_id } => (format!("tmdb://{tmdb_id}"), "movie", "1"),
+            MediaIdentity::Series { tvdb_id } => (format!("tvdb://{tvdb_id}"), "show", "2"),
+        };
+        let sections: Sections = self.get("library/sections", &[]).await?;
+        let keys: Vec<_> = sections
+            .directories
+            .iter()
+            .filter(|section| {
+                section.kind == kind
+                    && section.locations.iter().any(|location| {
+                        let path = Path::new(&location.path);
+                        path.is_absolute() && root.starts_with(path)
+                    })
+            })
+            .filter_map(|section| section.key.get().filter(|id| *id > 0))
+            .collect();
+        if keys.is_empty() || keys.len() > 16 {
+            return Err(UnavailableReason::InvalidResponse);
+        }
+        let query = [
+            ("type", media_type.into()),
+            ("guid", guid.clone()),
+            ("includeGuids", "1".into()),
+        ];
+        let mut remaining = false;
+        for key in keys {
+            let results: MetadataContainer = self
+                .get(&format!("library/sections/{key}/all"), &query)
+                .await?;
+            if results.metadata.len() > 8
+                || results
+                    .total_size
+                    .as_ref()
+                    .and_then(Number::get)
+                    .is_some_and(|total| total > results.metadata.len() as u64)
+            {
+                return Err(UnavailableReason::InvalidResponse);
+            }
+            if results.metadata.is_empty() {
+                continue;
+            }
+            if results.metadata.iter().any(|item| {
+                item.kind != kind
+                    || (item.guid.as_deref() != Some(&guid)
+                        && !item.guids.iter().any(|entry| entry.id == guid))
+            }) {
+                // Some servers do not honor every metadata filter. Unrelated
+                // results cannot establish that the title is gone.
+                return Err(UnavailableReason::InvalidResponse);
+            }
+            remaining = true;
+            let folder = folder.to_str().ok_or(UnavailableReason::InvalidResponse)?;
+            let response = self
+                .request(
+                    Method::POST,
+                    &format!("library/sections/{key}/refresh"),
+                    &[("path", folder.into()), ("force", "1".into())],
+                )?
+                .send()
+                .await
+                .map_err(|_| UnavailableReason::Connection)?;
+            if !response.status().is_success() {
+                return Err(UnavailableReason::Connection);
+            }
+        }
+        Ok(!remaining)
     }
     pub async fn verify(&self, proof: &ProofInput) -> (PlexImportStatus, SubtitleImportStatus) {
         let Some(guid) = proof.guid.as_deref() else {

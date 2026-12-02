@@ -26,6 +26,7 @@ struct NativeState {
     health: Vec<NativeHealthCheck>,
     quality_profiles: Vec<UpNamed>,
     roots: Vec<UpRoot>,
+    sonarr_roots: Option<Vec<UpRoot>>,
     calls: Vec<(String, String)>,
     movie: Option<UpMovie>,
     series: Option<UpSeries>,
@@ -52,8 +53,19 @@ struct NativeState {
     plex_status: u16,
     plex_requires_key: bool,
     plex_metadata: Vec<PlexFixtureMetadata>,
+    deletion: Option<DeletionFixture>,
     import_on_monitor: bool,
     unmonitor_on_import: bool,
+}
+
+struct DeletionFixture {
+    root: String,
+    guid: &'static str,
+    kind: &'static str,
+    excluded: Option<u32>,
+    plex_refreshed: bool,
+    reject: bool,
+    keep_folder: bool,
 }
 #[derive(Clone, Serialize)]
 struct NativeHealthCheck {
@@ -335,7 +347,21 @@ async fn handle_native(mut stream: TcpStream, state: Arc<Mutex<NativeState>>) {
             })
             .unwrap()
         }
-        ("GET", "/library/sections") => b"{\"MediaContainer\":{}}".to_vec(),
+        ("GET", "/library/sections") => match &guard.deletion {
+            Some(deletion) => serde_json::to_vec(&serde_json::json!({"MediaContainer": {
+                "Directory": [{"key": "10", "type": deletion.kind, "Location": [{"path": deletion.root}]}]
+            }})).unwrap(),
+            None => b"{\"MediaContainer\":{}}".to_vec(),
+        },
+        ("GET", "/library/sections/10/all") if guard.deletion.is_some() => {
+            let deletion = guard.deletion.as_ref().unwrap();
+            let matches = if deletion.plex_refreshed { vec![] } else { vec![serde_json::json!({"ratingKey":"841", "Guid":[{"id":deletion.guid}], "type":deletion.kind})] };
+            serde_json::to_vec(&serde_json::json!({"MediaContainer":{"Metadata":matches,"totalSize":matches.len()}})).unwrap()
+        }
+        ("POST", "/library/sections/10/refresh") if guard.deletion.is_some() => {
+            guard.deletion.as_mut().unwrap().plex_refreshed = true;
+            Vec::new()
+        }
         ("GET", "/library/all") => serde_json::to_vec(&PlexFixtureEnvelope {
             container: PlexFixtureContainer {
                 metadata: guard.plex_metadata.clone(),
@@ -402,10 +428,49 @@ async fn handle_native(mut stream: TcpStream, state: Arc<Mutex<NativeState>>) {
         })
         .unwrap(),
         ("GET", "/api/v3/qualityprofile") => serde_json::to_vec(&guard.quality_profiles).unwrap(),
-        ("GET", "/api/v3/rootfolder") => serde_json::to_vec(&guard.roots).unwrap(),
+        ("GET", "/api/v3/rootfolder") => {
+            let is_sonarr = headers.lines().any(|line| line.eq_ignore_ascii_case("x-api-key: fixture-sonarr-key"));
+            let roots = if is_sonarr { guard.sonarr_roots.as_ref().unwrap_or(&guard.roots) } else { &guard.roots };
+            serde_json::to_vec(roots).unwrap()
+        }
         ("GET", "/api/v3/tag") => serde_json::to_vec(&Vec::<UpTag>::new()).unwrap(),
         ("GET", "/api/v3/movie") => {
             serde_json::to_vec(&guard.movie.iter().cloned().collect::<Vec<_>>()).unwrap()
+        }
+        ("GET", "/api/v3/movie/15" | "/api/v3/series/15") if guard.deletion.is_some() => {
+            let media = if path.contains("movie") {
+                guard.movie.as_ref().map(|movie| serde_json::to_vec(movie).unwrap())
+            } else {
+                guard.series.as_ref().map(|series| serde_json::to_vec(series).unwrap())
+            };
+            media.unwrap_or_else(|| { status = 404; Vec::new() })
+        }
+        ("GET", "/api/v3/exclusions" | "/api/v3/importlistexclusion") if guard.deletion.is_some() => {
+            let id = guard.deletion.as_ref().unwrap().excluded;
+            let key = if path.ends_with("exclusions") { "tmdbId" } else { "tvdbId" };
+            serde_json::to_vec(&id.map(|id| std::collections::BTreeMap::from([(key, id)])).into_iter().collect::<Vec<_>>()).unwrap()
+        }
+        ("DELETE", "/api/v3/movie/15" | "/api/v3/series/15") if guard.deletion.is_some() => {
+            if guard.deletion.as_ref().is_some_and(|fixture| fixture.reject) {
+                drop(guard);
+                send_native(&mut stream, 403, b"{}").await;
+                return;
+            }
+            let (external_id, path) = if path.contains("movie") {
+                let movie = guard.movie.take().unwrap();
+                (movie.tmdb_id, movie.path)
+            } else {
+                let series = guard.series.take().unwrap();
+                (series.tvdb_id, series.path)
+            };
+            if !guard.deletion.as_ref().is_some_and(|fixture| fixture.keep_folder)
+                && let Err(error) = tokio::fs::remove_dir_all(path).await {
+                assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+            }
+            guard.deletion.as_mut().unwrap().excluded = Some(external_id);
+            // The provider applied the operation but the connection closed
+            // before it returned an HTTP response.
+            return;
         }
         ("GET", "/api/v3/movie/lookup") => {
             let mut movie = native_movie(0, 1);
@@ -3149,4 +3214,472 @@ async fn imports_since_filters_before_paging_and_plex_and_binds_validated_utc_cu
     assert_eq!(mismatch.status(), 400);
     assert!(harness.native.state.lock().await.calls.is_empty());
     harness.close().await;
+}
+
+#[tokio::test]
+async fn title_deletion_keeps_siblings_and_reconciles_a_lost_native_response() {
+    use crate::media::deletion::{LibraryDeletion, LibraryDeletionState};
+
+    for request in [
+        movie_request(),
+        CreateRequest::Series {
+            tvdb_id: 78804.try_into().unwrap(),
+            intent: SeriesIntent::MonitorOnly {},
+        },
+    ] {
+        let identity = request.identity();
+        let (kind, route, query, guid) = match &identity {
+            MediaIdentity::Movie { .. } => (
+                "movie",
+                "/api/v3/movie/15",
+                "deleteFiles=true&addImportExclusion=true",
+                "tmdb://14337",
+            ),
+            MediaIdentity::Series { .. } => (
+                "show",
+                "/api/v3/series/15",
+                "deleteFiles=true&addImportListExclusion=true",
+                "tvdb://78804",
+            ),
+        };
+        let mut fixture = Harness::with_options(false, Some(true)).await;
+        let root = fixture.service.library_mount.join("library");
+        let folder = root.join("Selected title (2004)");
+        let sibling = root.join("Other title (2004)");
+        tokio::fs::create_dir_all(&folder).await.unwrap();
+        tokio::fs::create_dir_all(&sibling).await.unwrap();
+        tokio::fs::write(folder.join("video.mkv"), b"movie data")
+            .await
+            .unwrap();
+        tokio::fs::write(folder.join("video.en.srt"), b"subtitles")
+            .await
+            .unwrap();
+        tokio::fs::write(sibling.join("video.mkv"), b"keep this")
+            .await
+            .unwrap();
+        {
+            let mut native = fixture.native.state.lock().await;
+            match &identity {
+                MediaIdentity::Movie { .. } => {
+                    let mut movie = native_movie(15, 1);
+                    movie.path = folder.to_str().unwrap().into();
+                    native.movie = Some(movie);
+                }
+                MediaIdentity::Series { .. } => {
+                    let mut series = native_series(15);
+                    series.path = folder.to_str().unwrap().into();
+                    native.series = Some(series);
+                }
+            }
+            native.roots[0].path = root.to_str().unwrap().into();
+            native.plex_status = 200;
+            native.deletion = Some(DeletionFixture {
+                root: root.to_str().unwrap().into(),
+                guid,
+                kind,
+                excluded: None,
+                plex_refreshed: false,
+                reject: false,
+                keep_folder: kind == "show",
+            });
+        }
+        let preview_url = format!("{}/api/v1/library-deletions/preview", fixture.url);
+        let preview = |token| {
+            fixture
+                .client
+                .post(&preview_url)
+                .bearer_auth(token)
+                .json(&identity)
+                .send()
+        };
+        assert_eq!(preview(REQUESTER).await.unwrap().status(), 403);
+        let review: LibraryDeletion = preview(ADMIN)
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(review.state, LibraryDeletionState::Reviewed);
+        assert_eq!(review.folder_name, "Selected title (2004)");
+        assert_eq!(review.identity, identity);
+        assert!(folder.join("video.en.srt").exists());
+        assert!(
+            !fixture
+                .native
+                .state
+                .lock()
+                .await
+                .calls
+                .iter()
+                .any(|(method, _)| method == "DELETE")
+        );
+
+        let confirm = format!(
+            "{}/api/v1/library-deletions/confirm/{}",
+            fixture.url, review.id
+        );
+        let prior = root.join("Old inode");
+        tokio::fs::rename(&folder, &prior).await.unwrap();
+        tokio::fs::create_dir(&folder).await.unwrap();
+        assert_eq!(
+            fixture
+                .client
+                .post(&confirm)
+                .bearer_auth(ADMIN)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            409
+        );
+        assert!(folder.exists() && prior.join("video.en.srt").exists());
+        tokio::fs::remove_dir(&folder).await.unwrap();
+        tokio::fs::rename(&prior, &folder).await.unwrap();
+        let confirm_once = || fixture.client.post(&confirm).bearer_auth(ADMIN).send();
+        let mut first: LibraryDeletion = confirm_once()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if kind == "show" {
+            assert_eq!(first.state, LibraryDeletionState::CheckingStorage);
+            assert!(folder.join("video.en.srt").exists());
+            tokio::fs::remove_dir_all(&folder).await.unwrap();
+            first = confirm_once()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+        }
+        assert_eq!(first.state, LibraryDeletionState::CheckingPlex);
+        assert!(!folder.exists());
+        assert_eq!(
+            tokio::fs::read(sibling.join("video.mkv")).await.unwrap(),
+            b"keep this"
+        );
+        fixture.restart().await;
+        let confirm = format!(
+            "{}/api/v1/library-deletions/confirm/{}",
+            fixture.url, review.id
+        );
+        let confirm_again = || fixture.client.post(&confirm).bearer_auth(ADMIN).send();
+        let (first, repeat) = tokio::join!(confirm_again(), confirm_again());
+        let first: LibraryDeletion = first
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let repeat: LibraryDeletion = repeat
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(first, repeat);
+        assert_eq!(first.state, LibraryDeletionState::Complete);
+        assert_eq!(
+            fixture
+                .submit(&request, "unique-reacquisition-key", REQUESTER)
+                .await
+                .status(),
+            409
+        );
+        {
+            let native = fixture.native.state.lock().await;
+            let deletes: Vec<_> = native
+                .calls
+                .iter()
+                .filter(|(method, _)| method == "DELETE")
+                .collect();
+            assert_eq!(deletes, vec![&("DELETE".to_string(), route.to_owned())]);
+            assert!(
+                native
+                    .queries
+                    .iter()
+                    .any(|entry| entry == &(route.to_owned(), query.to_owned()))
+            );
+            let refresh = native
+                .queries
+                .iter()
+                .find(|entry| entry.0 == "/library/sections/10/refresh")
+                .unwrap();
+            let params: std::collections::BTreeMap<_, _> =
+                url::form_urlencoded::parse(refresh.1.as_bytes()).collect();
+            assert_eq!(params.get("path").unwrap(), folder.to_str().unwrap());
+            assert_eq!(
+                native
+                    .calls
+                    .iter()
+                    .filter(|entry| entry.1 == "/library/sections/10/refresh")
+                    .count(),
+                1
+            );
+        }
+        fixture.close().await;
+    }
+}
+
+#[tokio::test]
+async fn library_filters_both_managers_before_paging_and_reports_missing_evidence() {
+    let harness = Harness::new().await;
+    {
+        let mut native = harness.native.state.lock().await;
+        let mut movie = native_movie(7, 1);
+        movie.title = "A waiting movie".into();
+        native.movie = Some(movie);
+        let mut series = native_series(8);
+        series.title = "Z imported show".into();
+        series.seasons[1].monitored = true;
+        series.seasons[1].statistics = Some(UpStatistics {
+            episode_count: 3,
+            total_episode_count: 3,
+            episode_file_count: 3,
+        });
+        native.series = Some(series);
+    }
+    let url = format!("{}/api/v1/library", harness.url);
+    let get = |params: Vec<(&str, String)>| {
+        harness
+            .client
+            .get(&url)
+            .bearer_auth(READER)
+            .query(&params)
+            .send()
+    };
+    let first: LibraryPage = get(vec![("limit", "1".into())])
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(first.items[0].status, LibraryStatus::Imported);
+    assert!(matches!(first.items[0].media, MediaItem::Series { .. }));
+    assert_eq!(first.counts.get(&LibraryStatus::Waiting), Some(&1));
+    let cursor = first.next_page.unwrap();
+    let next: LibraryPage = get(vec![("page_token", cursor.clone())])
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(next.items.len(), 1);
+    assert_eq!(next.items[0].status, LibraryStatus::Waiting);
+    assert!(next.next_page.is_none());
+    let filtered: LibraryPage = get(vec![("status", "waiting".into())])
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(filtered.items.len(), 1);
+    assert!(matches!(filtered.items[0].media, MediaItem::Movie { .. }));
+    assert_eq!(filtered.counts, first.counts);
+    assert_eq!(
+        get(vec![("status", "waiting".into()), ("page_token", cursor)])
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    {
+        let mut native = harness.native.state.lock().await;
+        native.queue_unavailable = true;
+        native.series.as_mut().unwrap().seasons[1]
+            .statistics
+            .as_mut()
+            .unwrap()
+            .episode_file_count = 1;
+    }
+    let degraded: LibraryPage = get(vec![])
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(degraded.counts.get(&LibraryStatus::Partial), Some(&1));
+    assert_eq!(degraded.counts.get(&LibraryStatus::Unverified), Some(&1));
+    assert!(!degraded.counts.contains_key(&LibraryStatus::Waiting));
+}
+
+#[tokio::test]
+async fn title_deletion_can_review_an_absent_folder_and_recover_from_a_rejection() {
+    use crate::media::deletion::{LibraryDeletion, LibraryDeletionState};
+
+    let fixture = Harness::with_options(false, Some(true)).await;
+    let root = fixture.service.library_mount.join("library");
+    let absent = root.join("Waiting for release");
+    tokio::fs::create_dir_all(&root).await.unwrap();
+    {
+        let mut native = fixture.native.state.lock().await;
+        let mut movie = native_movie(15, 1);
+        movie.path = absent.to_str().unwrap().into();
+        native.movie = Some(movie);
+        native.roots[0].path = root.to_str().unwrap().into();
+        native.plex_status = 200;
+        native.deletion = Some(DeletionFixture {
+            root: root.to_str().unwrap().into(),
+            guid: "tmdb://14337",
+            kind: "movie",
+            excluded: None,
+            plex_refreshed: true,
+            reject: true,
+            keep_folder: false,
+        });
+        let mut queue = native_download(false);
+        queue.movie_id = Some(15);
+        native.movie_queue.push(queue);
+    }
+    let api = format!("{}/api/v1/library-deletions", fixture.url);
+    let identity = movie_request().identity();
+    let preview = || {
+        fixture
+            .client
+            .post(format!("{api}/preview"))
+            .bearer_auth(ADMIN)
+            .json(&identity)
+            .send()
+    };
+    let confirm = |id: &LibraryDeletionId| {
+        fixture
+            .client
+            .post(format!("{api}/confirm/{id}"))
+            .bearer_auth(ADMIN)
+            .send()
+    };
+    assert_eq!(preview().await.unwrap().status(), 409);
+    {
+        let mut native = fixture.native.state.lock().await;
+        native.movie_queue.clear();
+        native.sonarr_roots = Some(vec![UpRoot {
+            id: 1,
+            path: absent
+                .join("Independent series root")
+                .to_str()
+                .unwrap()
+                .into(),
+            accessible: true,
+            free_space: None,
+        }]);
+    }
+    assert_eq!(preview().await.unwrap().status(), 400);
+    #[cfg(unix)]
+    {
+        let alias = fixture.service.library_mount.join("series-root-alias");
+        tokio::fs::create_dir(&absent).await.unwrap();
+        std::os::unix::fs::symlink(&absent, &alias).unwrap();
+        fixture
+            .native
+            .state
+            .lock()
+            .await
+            .sonarr_roots
+            .as_mut()
+            .unwrap()[0]
+            .path = alias.to_str().unwrap().into();
+        assert_eq!(preview().await.unwrap().status(), 400);
+        tokio::fs::remove_file(alias).await.unwrap();
+        tokio::fs::remove_dir(&absent).await.unwrap();
+    }
+    fixture.native.state.lock().await.sonarr_roots = None;
+    let reviewed: LibraryDeletion = preview()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!reviewed.folder_present);
+    tokio::fs::create_dir(&absent).await.unwrap();
+    assert_eq!(confirm(&reviewed.id).await.unwrap().status(), 409);
+    assert!(absent.exists());
+    assert!(
+        !fixture
+            .native
+            .state
+            .lock()
+            .await
+            .calls
+            .iter()
+            .any(|(method, _)| method == "DELETE")
+    );
+    tokio::fs::remove_dir(&absent).await.unwrap();
+    let rejected: LibraryDeletion = confirm(&reviewed.id)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(rejected.state, LibraryDeletionState::Rejected);
+    fixture
+        .native
+        .state
+        .lock()
+        .await
+        .deletion
+        .as_mut()
+        .unwrap()
+        .reject = false;
+    let same: LibraryDeletion = confirm(&reviewed.id)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(same, rejected);
+    let next: LibraryDeletion = preview()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_ne!(next.id, rejected.id);
+    let complete: LibraryDeletion = confirm(&next.id)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(complete.state, LibraryDeletionState::Complete);
+    assert_eq!(
+        fixture
+            .native
+            .state
+            .lock()
+            .await
+            .calls
+            .iter()
+            .filter(|(method, _)| method == "DELETE")
+            .count(),
+        2
+    );
+    assert!(!absent.exists());
+    fixture.close().await;
 }

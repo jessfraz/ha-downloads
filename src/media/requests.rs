@@ -32,6 +32,13 @@ impl MediaService {
                 Err(ApiErrorCode::IdempotencyConflict)
             };
         }
+        if snapshot
+            .deletions
+            .iter()
+            .any(|row| row.prevents_requests(&input.identity()))
+        {
+            return Err(ApiErrorCode::LibraryTitleDeleted);
+        }
         let now = crate::monitor::unix_ms();
         let as_of = utc_timestamp(now)?;
         let plan = match &input {

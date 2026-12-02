@@ -65,6 +65,10 @@ pub struct Upstream {
     prefix: &'static str,
     egress: EgressBoundary,
 }
+pub(crate) enum TitleDeleteAttempt {
+    Rejected,
+    Verify,
+}
 impl Upstream {
     pub fn new(
         connection: MediaConnection,
@@ -87,6 +91,25 @@ impl Upstream {
     }
     pub fn configured(&self) -> bool {
         !self.connection.url.is_empty() && !self.connection.api_key.is_empty()
+    }
+    pub(crate) async fn delete_title(&self, path: &str, exclusion: &str) -> TitleDeleteAttempt {
+        let Ok(url) = self.url(path) else {
+            return TitleDeleteAttempt::Rejected;
+        };
+        let response = self
+            .client
+            .delete(url)
+            .header("X-Api-Key", &*self.connection.api_key)
+            .query(&[("deleteFiles", "true"), (exclusion, "true")])
+            .send()
+            .await;
+        match response {
+            Ok(response) if matches!(response.status().as_u16(), 401 | 403 | 405) => {
+                TitleDeleteAttempt::Rejected
+            }
+            Err(error) if error.is_connect() => TitleDeleteAttempt::Rejected,
+            _ => TitleDeleteAttempt::Verify,
+        }
     }
     fn url(&self, path: &str) -> Result<Url, ApiErrorCode> {
         if !self.configured() {
