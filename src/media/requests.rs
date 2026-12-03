@@ -140,9 +140,9 @@ impl MediaService {
             .snapshot()
             .await
             .requests
-            .into_iter()
+            .iter()
             .find(|r| &r.record.id == id && (r.actor == actor || admin))
-            .map(|r| r.record)
+            .map(|r| r.record.clone())
             .ok_or(ApiErrorCode::NotFound)
     }
     pub async fn request_by_key(
@@ -155,9 +155,9 @@ impl MediaService {
             .snapshot()
             .await
             .requests
-            .into_iter()
+            .iter()
             .find(|r| r.actor == actor && r.key_hash == key_hash)
-            .map(|r| r.record)
+            .map(|r| r.record.clone())
             .ok_or(ApiErrorCode::NotFound)
     }
     pub async fn requests(
@@ -180,7 +180,7 @@ impl MediaService {
         }
         let items = snapshot
             .requests
-            .into_iter()
+            .iter()
             .enumerate()
             .filter(|(_, r)| r.actor == actor || admin)
             .filter(|(index, r)| {
@@ -188,7 +188,7 @@ impl MediaService {
                     .get(&r.record.input.identity())
                     .is_none_or(|count| index >= count)
             })
-            .map(|(_, r)| r.record)
+            .map(|(_, r)| r.record.clone())
             .collect();
         page(
             items,
@@ -204,12 +204,17 @@ impl MediaService {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut position = 0usize;
         loop {
-            tokio::select! {_=stop.changed()=>return,_=tick.tick()=>{
-                let pending=self.store.snapshot().await.requests.into_iter().filter(|r|!matches!(r.checkpoint,Checkpoint::Complete)).collect::<Vec<_>>();
-                if pending.is_empty(){continue}
-                let Some(request)=pending.get(position%pending.len()).cloned()else{continue};position=position.wrapping_add(1);
-                tokio::select!{_=stop.changed()=>return,_=self.process_request(request)=>{}}
-            }}
+            tokio::select! {
+                _ = stop.changed() => return,
+                _ = tick.tick() => {}
+            }
+            if let Some(request) = self.store.pending_request(position).await {
+                position = position.wrapping_add(1);
+                tokio::select! {
+                    _ = stop.changed() => return,
+                    _ = self.process_request(request) => {}
+                }
+            }
         }
     }
     async fn process_request(&self, mut request: StoredRequest) {
@@ -250,8 +255,9 @@ impl MediaService {
                 .snapshot()
                 .await
                 .requests
-                .into_iter()
+                .iter()
                 .find(|item| item.record.id == request.record.id)
+                .cloned()
             {
                 *request = committed;
             }
