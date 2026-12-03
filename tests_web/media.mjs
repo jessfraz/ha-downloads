@@ -72,7 +72,10 @@ async function panel(t, options = {}) {
       const filter = new URL(route.request().url()).searchParams.get("status");
       const counts = {};
       for (const entry of entries) counts[entry.status] = (counts[entry.status] || 0) + 1;
-      value = {...pageOf(entries.filter(entry => !filter || entry.status === filter)), counts};
+      const filtered = entries.filter(entry => !filter || entry.status === filter);
+      const offset = Number(url.searchParams.get("page_token") || 0);
+      const end = offset + (options.libraryPageSize ?? filtered.length);
+      value = {...pageOf(filtered.slice(offset, end)), counts, next_page: end < filtered.length ? String(end) : null};
     }
     else if (path === "movies") value = pageOf([movie()]);
     else if (path === "series") value = pageOf([series()]);
@@ -992,6 +995,28 @@ function sampleLibrary() {
     ].map(([title, status, acquisition], index) => ({ media: { ...present, tmdb_id: 200 + index, title, acquisition }, status })),
   ];
 }
+
+test("library pagination preserves existing poster frames and focused rows on refresh", async (t) => {
+  const library = sampleLibrary();
+  const {page} = await panel(t, {hash: "#/library", library, libraryPageSize: 1});
+  const list = page.locator("#library-list");
+  const first = list.locator("article").first();
+  const poster = await first.locator("ha-kit-image-frame").elementHandle();
+  await page.locator("#library-more").click();
+  const second = list.getByRole("link", {name: library[1].media.title});
+  await second.waitFor();
+  assert.equal(await poster.evaluate(frame => frame.isConnected), true);
+  await second.focus();
+  const retained = await second.elementHandle();
+  // Dispatch refresh without moving keyboard focus to the refresh button.
+  const completed = page.waitForResponse(response => response.url().includes("library?") && new URL(response.url()).searchParams.has("page_token"));
+  await page.locator("#refresh").dispatchEvent("click");
+  await completed;
+  await page.waitForFunction(() => document.querySelector("#library-list").getAttribute("aria-busy") === "false");
+  assert.equal(await retained.evaluate(link => link === document.activeElement), true);
+  assert.equal(await poster.evaluate(frame => frame.isConnected), true);
+  assert.equal(await list.locator("article").count(), 2);
+});
 
 for (const [size, viewport] of Object.entries({phone: {width: 390, height: 844}, desktop: {width: 1280, height: 900}})) {
   for (const colorScheme of ["light", "dark"]) {

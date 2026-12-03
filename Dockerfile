@@ -60,7 +60,7 @@ RUN curl --fail --location --retry 3 --output /opt/licenses/gluetun.txt \
 
 FROM native-build AS build
 WORKDIR /build/app
-COPY Cargo.toml Cargo.lock ./
+COPY Cargo.toml Cargo.lock build.rs ./
 COPY src ./src
 COPY web ./web
 # The Alpine Rust toolchain builds a native musl binary for each target runner.
