@@ -1,4 +1,4 @@
-import { createAppNavigation, createImageLoader, createStatusFilterGroup, dismissOnBackdrop, isPlainNavigationClick, setButtonBusy } from "./app-kit.js";
+import { createAppNavigation, createImageLoader, createStatusFilterGroup, dismissOnBackdrop, isPlainNavigationClick, setButtonBusy } from "./app-kit.js?v=__HA_KIT_ASSET_ID__";
 import { createLibraryDeletion } from "./library-deletion.js";
 import { shell } from "./shell.js";
 
