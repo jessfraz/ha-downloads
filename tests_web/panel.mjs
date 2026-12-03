@@ -452,7 +452,11 @@ test("collapsed connection details do not silence announcements and setup guidan
   assert.equal(await page.locator(".protection-details").evaluate(element => element.open), false);
 
   await page.locator("#stack-health-toggle").click();
-  await page.locator(".protection-details > summary").click();
+  const summary = page.locator(".protection-details > summary");
+  assert.ok((await summary.boundingBox()).height >= 44);
+  await summary.focus();
+  await page.keyboard.press("Enter");
+  assert.equal(await page.locator(".protection-details").evaluate(el => el.open), true);
   fixture.status = setupStatus();
   await refresh(page);
   await heading(page, "Set up your VPN");

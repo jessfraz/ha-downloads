@@ -1033,6 +1033,15 @@ for (const [size, viewport] of Object.entries({phone: {width: 390, height: 844},
       const filters = page.getByRole("group", {name: "Filter library by status"});
       const list = page.locator("#library-list");
       await list.getByRole("heading", {name: "Lantern District"}).waitFor();
+      const waitingRow = list.getByRole("article").filter({hasText: "The Painted Ferry"});
+      const titleBounds = await waitingRow.getByRole("heading").boundingBox();
+      const statusBounds = await waitingRow.getByText("Waiting for a matching release", {exact: true}).boundingBox();
+      if (size === "phone") {
+        assert.ok(statusBounds.y >= titleBounds.y + titleBounds.height, "Status should sit below the title");
+        assert.ok(Math.abs(statusBounds.x - titleBounds.x) < 2, "Status and title should share a leading edge");
+      } else {
+        assert.ok(statusBounds.x >= titleBounds.x + titleBounds.width, "Wide rows should show status beside the title");
+      }
       const statusColors = new Set();
       for (const [index, entry] of library.entries()) {
         const row = list.getByRole("article").filter({has: page.getByRole("heading", {name: entry.media.title})});

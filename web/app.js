@@ -146,6 +146,7 @@ const guidance = healthDisclosures();
     byId("connection-title").textContent = title;
     byId("connection-message").textContent = message;
     byId("connection-badge").textContent = badge;
+    byId("protection-state").textContent = badge;
     byId("connection-symbol").setAttribute("href", tone === "failure" ? "#icon-alert" : "#icon-shield");
     announce(`${title}. ${message}`);
   }
@@ -178,6 +179,7 @@ const guidance = healthDisclosures();
     list.replaceChildren(...checks.map(([label, check]) => { const row = document.createElement("li"); row.textContent = `${label}: ${describe(check)}`; return row; }));
     const incident = monitoring.last_incident;
     const history = byId("diagnostic-history");
+    byId("diagnostic-state").textContent = incident?.recovered_at_unix_ms === null ? "Active incident" : "";
     if (incident && Number.isFinite(incident.duration_ms)) {
       const failures = names.filter(([name]) => name !== "downloader" && incident.initial_checks?.[name]?.outcome !== "passed").map(([name, label]) => `${label}: ${describe(incident.initial_checks?.[name])}`).join("; ");
       history.textContent = `${incident.recovered_at_unix_ms === null ? "Current failed-check period" : "Last failed-check period"}: ${(incident.duration_ms / 1000).toFixed(1)} seconds. ${failures}`;
@@ -713,7 +715,7 @@ const guidance = healthDisclosures();
     }
   }
   const posters = createImageLoader();
-  function poster(media) {
+  function poster(media, extraClass) {
     const placeholder = node("span", "media-poster-placeholder"); placeholder.setAttribute("aria-hidden", "true");
     const glyph = document.createElementNS("http://www.w3.org/2000/svg", "svg"), use = document.createElementNS("http://www.w3.org/2000/svg", "use");
     glyph.setAttribute("class", "icon"); use.setAttribute("href", media.kind === "movie" ? "#icon-movie" : "#icon-tv"); glyph.append(use); placeholder.append(glyph);
@@ -721,6 +723,7 @@ const guidance = healthDisclosures();
     const source = media.poster == null ? null : `api/v1/artwork/${media.kind}/${idOf(media)}/poster`;
     const frame = posters.frame({source, alt: "", placeholder: () => placeholder});
     frame.className = "media-poster";
+    if (extraClass) frame.classList.add(extraClass);
     return frame;
   }
   function renderCards() {
@@ -887,13 +890,13 @@ const guidance = healthDisclosures();
   function metadataChildren(media) {
     const metadata = media.metadata;
     if (!metadata) return [];
-    const facts = node("dl", "download-facts title-facts");
+    const facts = node("dl", "kit-detail-list download-facts title-facts");
     const rows = [["Runtime", metadata.runtime_minutes === null ? "Not reported" : `${metadata.runtime_minutes} min`], ["Genres", metadata.genres.length ? metadata.genres.join(" · ") : "Not reported"], [media.kind === "movie" ? "Studio" : "Network", (media.kind === "movie" ? metadata.studio : metadata.network) || "Not reported"], ["Certification", metadata.certification || "Not reported"]];
     if (media.kind === "series") rows.push(["Next airing", dateLabel(metadata.next_airing)]);
     for (const [label, value] of rows) facts.append(node("dt", "", label), node("dd", "", value));
     const children = [facts];
     if (media.kind === "movie" && metadata.file) {
-      const file = metadata.file, details = node("dl", "download-facts");
+      const file = metadata.file, details = node("dl", "kit-detail-list download-facts");
       children.push(node("h4", "detail-subheading", "Imported file"));
       for (const [label, value] of [["Quality", qualityLabel(file.quality)], ["Size", bytes(file.size_bytes)], ["Video", file.video_codec || "Not reported"], ["Audio", file.audio_codec || "Not reported"], ["Audio channels", file.audio_channels || "Not reported"]]) details.append(node("dt", "", label), node("dd", "", value));
       children.push(details);
@@ -920,7 +923,7 @@ const guidance = healthDisclosures();
       const metric = node("div"); metric.append(node("span", "", label), node("strong", "", value)); metrics.append(metric);
     }
     children.push(metrics);
-    const facts = node("dl", "download-facts");
+    const facts = node("dl", "kit-detail-list download-facts");
     const qualityText = qualityLabel(download.quality);
     const importStatus = ({ not_started: "Not started", pending: "Waiting to import", importing: "Importing", imported: "Imported into library", failed: "Import failed", unknown: "Not reported" })[download.import_status];
     const rows = [["Quality", qualityText], ["Import", importStatus], ["Download client", download.download_client || "Not reported"], ["Indexer", download.indexer || "Not reported"], ["Protocol", download.protocol === "usenet" ? "Usenet" : download.protocol === "torrent" ? "Torrent" : "Not reported"], ["Languages", download.languages.length ? download.languages.join(", ") : "Not reported"], ["Custom formats", download.custom_formats.length ? download.custom_formats.join(", ") : "Not reported"], ["Format score", download.custom_format_score === null ? "Not reported" : String(download.custom_format_score)], ["Added", dateLabel(download.added_at)], ["Estimated completion", dateLabel(download.estimated_completion_at)]];
@@ -1200,18 +1203,18 @@ const guidance = healthDisclosures();
   function updateLibraryCard(key, media, status) {
     let card = libraryCards.get(key);
     if (!card) {
-      const row = node("article", "media-row kit-status-row");
-      const copy = node("div", "media-row-copy");
+      const row = node("article", "media-row kit-record-row kit-status-row");
+      const copy = node("div", "media-row-copy kit-row-copy");
       const heading = linkedHeading("library", media.title, titleTarget(media), `library-${media.kind}-${idOf(media)}-details`);
       const metadata = node("p");
-      const badge = node("span", "kit-status-badge library-status");
+      const badge = node("span", "kit-row-status kit-status-badge library-status");
       copy.append(heading, metadata);
-      row.append(poster(media), copy, badge);
+      row.append(poster(media, "kit-row-media"), copy, badge);
       card = {row, copy, heading, metadata, badge, artwork: media.poster};
       libraryCards.set(key, card);
     }
     if (card.artwork !== media.poster) {
-      card.row.firstElementChild.replaceWith(poster(media));
+      card.row.firstElementChild.replaceWith(poster(media, "kit-row-media"));
       card.artwork = media.poster;
     }
     (card.heading.firstElementChild ?? card.heading).textContent = media.title;
