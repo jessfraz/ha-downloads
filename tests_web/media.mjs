@@ -410,7 +410,9 @@ test("mobile modal details stay over Library or Activity and restore the origina
   assert.equal(await libraryAction.evaluate((element) => element === document.activeElement), true);
   fixture.queue = [{ id: "radarr:1", media: { kind: "movie", tmdb_id: 14337 }, title: "Primer", episode: null, acquisition: { state: "waiting" } }];
   await page.getByRole("tab", { name: /Activity/ }).click();
-  const activityAction = page.locator("#activity-queue-radarr-1-details"); await activityAction.click();
+  const activityAction = page.locator("#activity-list").getByRole("link", {name: "Primer", exact: true});
+  assert.match(await activityAction.getAttribute("href"), /activity\/download\/radarr%3A1$/i);
+  await activityAction.click();
   assert.equal(await page.locator("#activity-tab").getAttribute("aria-selected"), "true");
   await closeDetails(page);
   assert.equal(await activityAction.evaluate((element) => element === document.activeElement), true);
@@ -763,9 +765,11 @@ test('Home Assistant panel paths restore the Library and Activity dialogs across
   await app.getByRole('tab', { name: /^Activity/ }).click();
   fixture.imports = [imported()];
   await app.getByRole('button', { name: 'Refresh status', exact: true }).click();
-  const origin = app.locator('#completed-radarr-31-details'); await origin.click();
-  await app.getByRole('dialog', { name: 'Primer', exact: true }).waitFor();
+  const origin = app.locator('#completed-list').getByRole('link', {name: 'Primer', exact: true});
   const path = '/app/f1c71000_downloads/activity/title/movie/14337';
+  assert.equal(new URL(await origin.getAttribute('href')).pathname, path);
+  await origin.click();
+  await app.getByRole('dialog', { name: 'Primer', exact: true }).waitFor();
   await page.waitForURL(url => url.pathname === path);
   assert.equal(new URL(page.url()).pathname, path);
   assert.equal(new URL(page.url()).hash, '');
@@ -879,7 +883,7 @@ test('completed import polling refetches all user-loaded pages beyond100 with fr
   await page.clock.runFor(5001);
   await page.locator('#completed-radarr-133-details').waitFor();
   assert.equal(await page.locator('#completed-list .media-row').count(), 120);
-  await page.locator('#completed-radarr-50-details').locator('..').getByText('Subtitles: verified (English)', { exact: true }).waitFor();
+  await page.getByRole('article').filter({has: page.locator('#completed-radarr-50-details')}).getByText('Subtitles: verified (English)', { exact: true }).waitFor();
   assert.equal(await more.isVisible(), true);
   assert.equal(await page.evaluate(() => history.length), length);
   await more.click();
@@ -1030,7 +1034,11 @@ for (const [size, viewport] of Object.entries({phone: {width: 390, height: 844},
       await list.getByRole("heading", {name: media.title}).waitFor();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       await capture(page, `${size}-${colorScheme}-library.png`);
-      await list.getByRole("article").first().getByRole("button", {name: "View details"}).click();
+      assert.equal(await page.locator(".scope-note").isVisible(), false);
+      const titleLink = list.getByRole("link", {name: media.title, exact: true});
+      assert.match(await titleLink.getAttribute("href"), /library\/title\/movie\/14337$/);
+      await titleLink.focus();
+      await page.keyboard.press("Enter");
       const details = page.getByRole("dialog", {name: media.title});
       const trigger = details.getByRole("button", {name: "Delete from library", exact: true});
       await trigger.waitFor();

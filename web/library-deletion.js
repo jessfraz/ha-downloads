@@ -54,7 +54,7 @@ export function createLibraryDeletion({ api, onChange }) {
   const actions = element("div", "", "library-deletion-actions");
   const cancel = textButton("Cancel", "media-dialog-close", () => dialog.close());
   cancel.autofocus = true;
-  const confirm = textButton("Delete from library", "library-delete-button", confirmDeletion);
+  const confirm = textButton("Delete from library", "danger", confirmDeletion);
   const refresh = textButton("Refresh status", "media-dialog-close", checkStatus);
   const restart = textButton("Review again", "media-dialog-close", preview);
   actions.append(cancel, restart, refresh, confirm);
@@ -231,7 +231,7 @@ export function createLibraryDeletion({ api, onChange }) {
         section.append(element("p", "Removed from library and Plex."));
         return section;
       }
-      const trigger = textButton(prior ? "Check deletion status" : "Delete from library", prior ? "media-link" : "library-delete-button", () => open(media, trigger));
+      const trigger = textButton(prior ? "Check deletion status" : "Delete from library", prior ? "media-link" : "danger", () => open(media, trigger));
       trigger.id = "review-library-deletion";
       section.append(trigger);
       return section;

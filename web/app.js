@@ -1,4 +1,4 @@
-import { createAppNavigation, createImageLoader, dismissOnBackdrop, setButtonBusy } from "./app-kit.js";
+import { createAppNavigation, createImageLoader, createStatusFilterGroup, dismissOnBackdrop, isPlainNavigationClick, setButtonBusy } from "./app-kit.js";
 import { createLibraryDeletion } from "./library-deletion.js";
 import { shell } from "./shell.js";
 
@@ -484,8 +484,14 @@ const guidance = healthDisclosures();
     if (route.view === "search") route.kind = kind;
     return routePath(route);
   }
+  const rowRoutes = new WeakMap();
   const navigation = createAppNavigation({
     scope: "downloads", parse: parseRoute, format: routePath,
+    onHostChange: () => {
+      for (const link of document.querySelectorAll(".media-title-link")) {
+        link.href = navigation.url(rowRoutes.get(link));
+      }
+    },
     fallback: () => ({...defaultRoute(), invalid: true}),
     readLocal: url => legacyPath(url.hash.slice(1)),
     readParent: (path, url) => {
@@ -553,11 +559,31 @@ const guidance = healthDisclosures();
     closingModal = true;
     navigation.backTo({ ...state.route, target: null });
   }
-  function selectMedia(media) {
-    if (validIdentity(media)) navigate({ ...state.route, target: { kind: "title", mediaKind: media.kind, id: idOf(media) } }, false, document.activeElement?.id);
+  function titleTarget(media) {
+    return { kind: "title", mediaKind: media.kind, id: idOf(media) };
   }
-  function openDownload(id) { if (validManagerResourceId(id)) navigate({ ...state.route, target: { kind: "download", id } }, false, document.activeElement?.id); }
-  function openRequest(id) { if (requestId.test(id)) navigate({ ...state.route, target: { kind: "request", id: id.toLowerCase() } }, false, document.activeElement?.id); }
+  function selectMedia(media) {
+    if (validIdentity(media)) navigate({ ...state.route, target: titleTarget(media) }, false, document.activeElement?.id);
+  }
+  function linkedHeading(view, label, target, id) {
+    const heading = node("h3");
+    const route = parseRoute(routePath({ view, status: state.libraryFilter, target }));
+    if (!route) {
+      heading.textContent = label;
+      return heading;
+    }
+    const link = node("a", "media-title-link", label);
+    link.id = id;
+    rowRoutes.set(link, route);
+    link.href = navigation.url(route);
+    link.addEventListener("click", event => {
+      if (!isPlainNavigationClick(event)) return;
+      event.preventDefault();
+      navigate(route, false, link.id);
+    });
+    heading.append(link);
+    return heading;
+  }
 
   function requestKey() {
     const bytes = crypto.getRandomValues(new Uint8Array(16));
@@ -1163,40 +1189,35 @@ const guidance = healthDisclosures();
     imported: "Imported", partial: "Partially imported", in_progress: "In progress",
     waiting: "Waiting", attention: "Needs attention", unverified: "Not verified",
   };
-  const filters = new Map();
-  for (const [key,label] of [["", "All"], ...Object.entries(libraryLabels)]) {
-    const control = button(label, "library-filter", () => {
-      if (key === state.libraryFilter) return;
-      navigate({ ...state.route, status: key, target: null });
-    });
-    control.dataset.status = key || "all";
-    control.setAttribute("aria-pressed", String(key === state.libraryFilter));
-    by("library-filters").append(control);
-    filters.set(key, control);
-  }
+  const libraryTones = { imported: "success", partial: "partial", in_progress: "info", waiting: "warning", attention: "danger", unverified: "neutral" };
+  const filters = createStatusFilterGroup(by("library-filters"), {
+    label: "Filter library by status",
+    onSelect: status => {
+      if (status !== state.libraryFilter) navigate({ ...state.route, status, target: null });
+    },
+  });
   function mediaRow(media, status) {
-    const row = node("article", "media-row library-row");
-    row.dataset.status = status;
+    const row = node("article", "media-row kit-status-row");
+    row.dataset.tone = libraryTones[status];
     row.append(poster(media));
     const copy = node("div", "media-row-copy");
-    copy.append(node("h3", "", media.title), node("p", "", `${media.year || "Year unknown"} · ${media.kind === "movie" ? "Movie" : "TV show"}`));
+    copy.append(linkedHeading("library", media.title, titleTarget(media), `library-${media.kind}-${idOf(media)}-details`), node("p", "", `${media.year || "Year unknown"} · ${media.kind === "movie" ? "Movie" : "TV show"}`));
     const progress = progressElement(media.acquisition, state.libraryStale.has(media.kind === "movie" ? "radarr" : "sonarr"));
     if (progress) copy.append(progress);
-    const action = button("View details", "media-link", () => selectMedia(media));
-    action.id = `library-${media.kind}-${idOf(media)}-details`;
     const label = status === "partial" || status === "unverified" ? libraryLabels[status] : acquisitionLabel(media.acquisition);
-    const badge = node("span", "library-status", label);
-    copy.append(action); row.append(copy, badge); return row;
+    const badge = node("span", "kit-status-badge library-status", label);
+    badge.dataset.tone = libraryTones[status];
+    row.append(copy, badge); return row;
   }
   function renderLibrary() {
-    for (const [key,control] of filters) {
-      const label = key ? libraryLabels[key] : "All";
-      if (state.libraryCounts) {
-        const count = key ? state.libraryCounts[key] || 0 : Object.values(state.libraryCounts).reduce((sum, n) => sum + n, 0);
-        control.textContent = `${label} (${count})`;
-      }
-      control.setAttribute("aria-pressed", String(key === state.libraryFilter));
-    }
+    const counts = state.libraryCounts;
+    const total = counts ? Object.values(counts).reduce((sum, count) => sum + count, 0) : null;
+    filters.update([
+      { id: "", label: "All", count: total, tone: "neutral" },
+      ...Object.entries(libraryLabels).map(([id, label]) => ({
+        id, label, tone: libraryTones[id], count: counts ? counts[id] ?? 0 : null,
+      })),
+    ], state.libraryFilter);
     by("library-list").replaceChildren(...[...state.libraryRows.values()].map(({media,status}) => mediaRow(media,status)));
     by("library-empty").hidden = state.libraryRows.size > 0;
     by("library-empty").textContent = !state.libraryLoaded ? "Loading your library…" : state.libraryFilter ? "No titles match this status." : "No titles were returned by the available media managers.";
@@ -1258,17 +1279,17 @@ const guidance = healthDisclosures();
       const media = state.library.get(identity(item.media)) || state.search.find((m) => identity(m) === identity(item.media));
       const row = node("article", "media-row");
       if (media) row.append(poster(media));
-      const copy = node("div", "media-row-copy"); copy.append(node("h3", "", item.title));
+      const copy = node("div", "media-row-copy");
+      copy.append(linkedHeading("activity", item.title, {kind: "download", id: item.id}, queueActionId(item.id)));
       if (item.episode) copy.append(node("p", "", `Season ${item.episode.season}, episode ${item.episode.number}`));
       const progress = progressElement(item.acquisition, state.queueStale.has(item.media.kind === "movie" ? "radarr" : "sonarr")); if (progress) copy.append(progress);
-      const action = button("View details", "media-link", () => openDownload(item.id)); action.id = queueActionId(item.id); copy.append(action);
       row.append(copy, node("span", "media-row-state", staleAcquisitionLabel(item.acquisition, item.media.kind, state.queueStale))); return row;
     });
     const requestRows = [...state.requests].sort((a, b) => b.created_at_unix_ms - a.created_at_unix_ms).filter((record) => !queuedIdentities.has(identity(record.input))).map((record) => {
       const media = state.library.get(identity(record.input)) || state.search.find((m) => identity(m) === identity(record.input)) || (state.selected && identity(state.selected) === identity(record.input) ? state.selected : null);
       const row = node("article", "media-row"); const copy = node("div", "media-row-copy");
-      copy.append(node("h3", "", media?.title || `${record.input.kind === "movie" ? "Movie" : "TV"} request`), node("p", "", recordFeedback(record)));
-      const action = button("View details", "media-link", () => openRequest(record.id)); action.id = `activity-request-${record.id}-details`; copy.append(action);
+      const label = media?.title || `${record.input.kind === "movie" ? "Movie" : "TV"} request ${idOf(record.input)}`;
+      copy.append(linkedHeading("activity", label, {kind: "request", id: record.id.toLowerCase()}, `activity-request-${record.id}-details`), node("p", "", recordFeedback(record)));
       row.append(copy, node("span", "media-row-state", ({ pending: "Accepted", applying: "Applying request", applied: "Request applied", reconciling: "Checking outcome", failed: "Needs attention" })[record.submission.state])); return row;
     });
     const unresolved = [];
@@ -1283,7 +1304,9 @@ const guidance = healthDisclosures();
       const media = state.library.get(identity(item.media)) || state.search.find((title) => identity(title) === identity(item.media));
       const stale = state.importsStale.get(item.manager);
       const row = node("article", "media-row completed-row"); if (media) row.append(poster(media));
-      const copy = node("div", "media-row-copy"); copy.append(node("h3", "", item.title));
+      const copy = node("div", "media-row-copy");
+      // An import identifies past activity; its link opens the canonical title.
+      copy.append(linkedHeading("activity", item.title, titleTarget(item.media), `completed-${item.id.replace(":", "-")}-details`));
       copy.append(node("p", "", `${item.episode ? `Season ${item.episode.season}, episode ${item.episode.number} · ` : ""}Imported ${dateLabel(item.imported_at)}`));
       copy.append(node("p", "", `Quality: ${qualityLabel(item.quality)}`));
       const prefix = stale ? "Last seen · " : "";
@@ -1291,9 +1314,6 @@ const guidance = healthDisclosures();
       const plex = item.plex.state === "verified" ? "Plex library: verified" : item.plex.state === "not_configured" ? "Plex library: not configured" : `Plex library: ${item.plex.state === "unavailable" ? "unavailable" : "not verified"} (${plexReason})`;
       const subtitles = item.subtitles.state === "verified" ? `Subtitles: verified${item.subtitles.languages.length ? ` (${item.subtitles.languages.join(", ")})` : ""}` : item.subtitles.state === "missing" ? "Subtitles: not found" : `Subtitles: not verified (${item.subtitles.reason === "plex_unverified" ? "Plex library unverified" : "stream information unavailable"})`;
       copy.append(node("p", "completed-evidence", prefix + plex), node("p", "completed-evidence", prefix + subtitles));
-      // Import IDs identify native history rows, not active queue rows. Details
-      // always open the canonical title and cannot initiate another acquisition.
-      const action = button("View title", "media-link", () => selectMedia(item.media)); action.id = `completed-${item.id.replace(":", "-")}-details`; copy.append(action);
       row.append(copy, node("span", "media-row-state", stale ? `Last seen: Imported · ${labels[item.manager]} ${stale === "partial" ? "results partial" : "unavailable"}` : "Imported")); return row;
     });
     by("completed-list").replaceChildren(...completedRows);
