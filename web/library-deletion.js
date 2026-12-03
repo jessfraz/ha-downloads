@@ -1,4 +1,4 @@
-import { dismissOnBackdrop, setButtonBusy } from "./app-kit.js";
+import { dismissOnBackdrop, setButtonBusy } from "./app-kit.js?v=__HA_KIT_ASSET_ID__";
 
 const messages = {
   unsafe_library_folder: "An exclusive folder for this title could not be verified.",
