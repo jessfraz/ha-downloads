@@ -1,6 +1,6 @@
 import { createAppNavigation, createImageLoader, createStatusFilterGroup, dismissOnBackdrop, isPlainNavigationClick, setButtonBusy } from "./app-kit.js?v=__HA_KIT_ASSET_ID__";
-import { createLibraryDeletion } from "./library-deletion.js";
-import { shell } from "./shell.js";
+import { createLibraryDeletion } from "./library-deletion.js?v=__HA_APP_ASSET_ID__";
+import { shell } from "./shell.js?v=__HA_APP_ASSET_ID__";
 
 // The connection and stack endpoints poll independently. Release an alert-opened
 // disclosure only after its sources have confirmed recovery.
@@ -411,7 +411,7 @@ const guidance = healthDisclosures();
     view: "search", kind: "all", query: "", search: [], searchNext: null, searchAbort: null, searchVersion: 0,
     selected: null, selectedVersion: 0, seasons: new Set(), mode: "search_now", detailBusy: false, detailVerified: false,
     system: null, health: null, scopedHealth: null, healthFailed: false,
-    library: new Map(), libraryNext: null, libraryRows: new Map(), libraryCounts: null, libraryFilter: "", libraryAbort: null, queue: [], requests: [], imports: [],
+    library: new Map(), libraryNext: null, libraryRows: new Map(), libraryPages: 0, libraryCounts: null, libraryFilter: "", libraryAbort: null, queue: [], requests: [], imports: [],
     queueNext: null, requestsNext: null, importsNext: null, importsLoaded: false, importsDepth: 1, importsLoading: false, libraryLoaded: false, activityLoaded: false, acceptedSelections: new Map(),
     feedback: null, pending: null, active: true, controllers: new Set(),
     detailOrigin: { view: "search", focusId: "search-tab" }, detailSignature: null, activitySignature: null,
@@ -527,7 +527,7 @@ const guidance = healthDisclosures();
     if (route.view === "search") state.kind = route.kind;
     if (route.view === "library" && state.libraryFilter !== route.status) {
       state.libraryFilter = route.status;
-      state.libraryRows.clear(); state.libraryLoaded = false; state.libraryNext = null;
+      state.libraryRows.clear(); state.libraryPages = 0; state.libraryLoaded = false; state.libraryNext = null;
       renderLibrary();
     }
     for (const filter of document.querySelectorAll(".media-filter")) filter.setAttribute("aria-pressed", String(filter.dataset.kind === state.kind));
@@ -1196,18 +1196,33 @@ const guidance = healthDisclosures();
       if (status !== state.libraryFilter) navigate({ ...state.route, status, target: null });
     },
   });
-  function mediaRow(media, status) {
-    const row = node("article", "media-row kit-status-row");
-    row.dataset.tone = libraryTones[status];
-    row.append(poster(media));
-    const copy = node("div", "media-row-copy");
-    copy.append(linkedHeading("library", media.title, titleTarget(media), `library-${media.kind}-${idOf(media)}-details`), node("p", "", `${media.year || "Year unknown"} · ${media.kind === "movie" ? "Movie" : "TV show"}`));
+  const libraryCards = new Map();
+  function updateLibraryCard(key, media, status) {
+    let card = libraryCards.get(key);
+    if (!card) {
+      const row = node("article", "media-row kit-status-row");
+      const copy = node("div", "media-row-copy");
+      const heading = linkedHeading("library", media.title, titleTarget(media), `library-${media.kind}-${idOf(media)}-details`);
+      const metadata = node("p");
+      const badge = node("span", "kit-status-badge library-status");
+      copy.append(heading, metadata);
+      row.append(poster(media), copy, badge);
+      card = {row, copy, heading, metadata, badge, artwork: media.poster};
+      libraryCards.set(key, card);
+    }
+    if (card.artwork !== media.poster) {
+      card.row.firstElementChild.replaceWith(poster(media));
+      card.artwork = media.poster;
+    }
+    (card.heading.firstElementChild ?? card.heading).textContent = media.title;
+    card.metadata.textContent = `${media.year || "Year unknown"} · ${media.kind === "movie" ? "Movie" : "TV show"}`;
     const progress = progressElement(media.acquisition, state.libraryStale.has(media.kind === "movie" ? "radarr" : "sonarr"));
-    if (progress) copy.append(progress);
-    const label = status === "partial" || status === "unverified" ? libraryLabels[status] : acquisitionLabel(media.acquisition);
-    const badge = node("span", "kit-status-badge library-status", label);
-    badge.dataset.tone = libraryTones[status];
-    row.append(copy, badge); return row;
+    if (card.progress) card.progress.remove();
+    card.progress = progress;
+    if (progress) card.copy.append(progress);
+    card.row.dataset.tone = card.badge.dataset.tone = libraryTones[status];
+    card.badge.textContent = status === "partial" || status === "unverified" ? libraryLabels[status] : acquisitionLabel(media.acquisition);
+    return card.row;
   }
   function renderLibrary() {
     const counts = state.libraryCounts;
@@ -1218,13 +1233,31 @@ const guidance = healthDisclosures();
         id, label, tone: libraryTones[id], count: counts ? counts[id] ?? 0 : null,
       })),
     ], state.libraryFilter);
-    by("library-list").replaceChildren(...[...state.libraryRows.values()].map(({media,status}) => mediaRow(media,status)));
+    const list = by("library-list");
+    const focused = document.activeElement;
+    const ownedFocus = list.contains(focused);
+    for (const [key, card] of libraryCards) {
+      if (state.libraryRows.has(key)) continue;
+      card.row.remove();
+      libraryCards.delete(key);
+    }
+    let index = 0;
+    for (const [key, {media, status}] of state.libraryRows) {
+      const row = updateLibraryCard(key, media, status);
+      const current = list.children.item(index++);
+      if (row !== current) list.insertBefore(row, current);
+    }
+    if (ownedFocus && document.activeElement !== focused)
+      (focused.isConnected ? focused : list.querySelector("a") ?? by("library-tab")).focus({preventScroll: true});
     by("library-empty").hidden = state.libraryRows.size > 0;
     by("library-empty").textContent = !state.libraryLoaded ? "Loading your library…" : state.libraryFilter ? "No titles match this status." : "No titles were returned by the available media managers.";
     by("library-more").hidden = !state.libraryNext;
   }
   async function loadLibrary(append = false) {
     if (append && (!state.libraryNext || state.libraryAbort)) return;
+    const more = by("library-more");
+    const focusMore = append && document.activeElement === more;
+    let firstAdded;
     state.libraryAbort?.abort();
     const controller = new AbortController();
     state.libraryAbort = controller;
@@ -1234,12 +1267,24 @@ const guidance = healthDisclosures();
     if (state.libraryFilter) params.set("status", state.libraryFilter);
     if (append) params.set("page_token", state.libraryNext);
     try {
-      const result = validatePage(await api(`library?${params}`, {controller}), entry => {
-        if (!entry || !Object.hasOwn(libraryLabels,entry.status)) throw new Error("Invalid library status");
-        validateMedia(entry.media);
-      });
-      if (!result.counts || typeof result.counts !== "object" || Array.isArray(result.counts) ||
-          Object.entries(result.counts).some(([key,n])=>!Object.hasOwn(libraryLabels,key)||!Number.isSafeInteger(n)||n<0)) throw new Error("Invalid library counts");
+      const readPage = async () => {
+        const result = validatePage(await api(`library?${params}`, {controller}), entry => {
+          if (!entry || !Object.hasOwn(libraryLabels,entry.status)) throw new Error("Invalid library status");
+          validateMedia(entry.media);
+        });
+        if (!result.counts || typeof result.counts !== "object" || Array.isArray(result.counts) ||
+            Object.entries(result.counts).some(([key,n])=>!Object.hasOwn(libraryLabels,key)||!Number.isSafeInteger(n)||n<0)) throw new Error("Invalid library counts");
+        return result;
+      };
+      const result = await readPage();
+      let pages = append ? state.libraryPages + 1 : 1;
+      while (!append && pages < state.libraryPages && result.next_page && !controller.signal.aborted) {
+        params.set("page_token", result.next_page);
+        const next = await readPage();
+        result.items.push(...next.items);
+        result.next_page = next.next_page;
+        pages++;
+      }
       if (state.libraryAbort !== controller || !state.active) return;
       for (const source of result.coverage) {
         if (source.state === "available") state.libraryStale.delete(source.source);
@@ -1248,9 +1293,11 @@ const guidance = healthDisclosures();
       if (!append) state.libraryRows.clear();
       for (const entry of result.items) {
         const id = identity(entry.media);
+        if (!state.libraryRows.has(id)) firstAdded ??= id;
         state.library.set(id,entry.media);
         state.libraryRows.set(id,entry);
       }
+      state.libraryPages = pages;
       state.libraryCounts = result.counts;
       state.libraryNext = result.next_page;
       state.libraryLoaded = true;
@@ -1265,7 +1312,11 @@ const guidance = healthDisclosures();
       if (state.libraryAbort === controller) {
         state.libraryAbort = null;
         by("library-list").setAttribute("aria-busy","false");
-        setButtonBusy(by("library-more"), false);
+        setButtonBusy(more, false);
+        if (focusMore && [document.body, more].includes(document.activeElement)) {
+          const link = libraryCards.get(firstAdded)?.heading.firstElementChild;
+          (link ?? (more.hidden ? by("library-tab") : more)).focus({preventScroll: true});
+        }
       }
     }
   }

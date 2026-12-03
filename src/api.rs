@@ -192,8 +192,7 @@ async fn index(r: RequestContext<Arc<Context>>) -> Result<Response<Body>, HttpEr
     web_access(&r)?;
     let base = format!("{}/", prefix(&r)?);
     content(
-        ha_app_ui::version_asset_links(include_str!("../web/index.html"))
-            .replace("__DOWNLOADS_BASE__", &base),
+        ha_app_ui::web_asset!("index.html").replace("__DOWNLOADS_BASE__", &base),
         "text/html; charset=utf-8",
     )
 }
@@ -201,15 +200,28 @@ fn content(body: String, kind: &str) -> Result<Response<Body>, HttpError> {
     content_with_cache(body, kind, "no-store")
 }
 
+fn app_asset(
+    request: &RequestContext<Arc<Context>>,
+    content: &'static str,
+    mime: &'static str,
+) -> Result<Response<Body>, HttpError> {
+    web_access(request)?;
+    content_with_cache(
+        content,
+        mime,
+        ha_app_ui::cache_control_for(env!("HA_APP_ASSET_ID"), request.request.uri().query()),
+    )
+}
+
 fn content_with_cache(
-    body: String,
+    body: impl Into<Body>,
     kind: &str,
     cache_control: &'static str,
 ) -> Result<Response<Body>, HttpError> {
     Response::builder().header("content-type",kind).header("cache-control", cache_control)
         .header("content-security-policy","default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-src 'self'; frame-ancestors 'self'; object-src 'none'; base-uri 'self'")
         .header("x-content-type-options","nosniff").header("referrer-policy","no-referrer")
-        .body(Body::from(body)).map_err(|_|HttpError::for_internal_error("Response unavailable.".into()))
+        .body(body.into()).map_err(|_|HttpError::for_internal_error("Response unavailable.".into()))
 }
 #[derive(Deserialize, JsonSchema)]
 struct Resource {
@@ -218,9 +230,9 @@ struct Resource {
 }
 #[endpoint {method=GET,path="/app.js",tags=["web"]}]
 async fn javascript(r: RequestContext<Arc<Context>>) -> Result<Response<Body>, HttpError> {
-    web_access(&r)?;
-    content(
-        ha_app_ui::version_asset_links(include_str!("../web/app.js")),
+    app_asset(
+        &r,
+        ha_app_ui::web_asset!("app.js"),
         "text/javascript; charset=utf-8",
     )
 }
@@ -228,9 +240,9 @@ async fn javascript(r: RequestContext<Arc<Context>>) -> Result<Response<Body>, H
 async fn library_deletion_script(
     r: RequestContext<Arc<Context>>,
 ) -> Result<Response<Body>, HttpError> {
-    web_access(&r)?;
-    content(
-        ha_app_ui::version_asset_links(include_str!("../web/library-deletion.js")),
+    app_asset(
+        &r,
+        ha_app_ui::web_asset!("library-deletion.js"),
         "text/javascript; charset=utf-8",
     )
 }
@@ -238,7 +250,7 @@ async fn library_deletion_script(
 async fn kit_script(r: RequestContext<Arc<Context>>) -> Result<Response<Body>, HttpError> {
     web_access(&r)?;
     content_with_cache(
-        ha_app_ui::SCRIPT.into(),
+        ha_app_ui::SCRIPT,
         "text/javascript; charset=utf-8",
         ha_app_ui::asset_cache_control(r.request.uri().query()),
     )
@@ -247,24 +259,24 @@ async fn kit_script(r: RequestContext<Arc<Context>>) -> Result<Response<Body>, H
 async fn kit_style(r: RequestContext<Arc<Context>>) -> Result<Response<Body>, HttpError> {
     web_access(&r)?;
     content_with_cache(
-        ha_app_ui::STYLESHEET.into(),
+        ha_app_ui::STYLESHEET,
         "text/css; charset=utf-8",
         ha_app_ui::asset_cache_control(r.request.uri().query()),
     )
 }
 #[endpoint {method=GET,path="/shell.js",tags=["web"]}]
 async fn shell_script(r: RequestContext<Arc<Context>>) -> Result<Response<Body>, HttpError> {
-    web_access(&r)?;
-    content(
-        ha_app_ui::version_asset_links(include_str!("../web/shell.js")),
+    app_asset(
+        &r,
+        ha_app_ui::web_asset!("shell.js"),
         "text/javascript; charset=utf-8",
     )
 }
 #[endpoint {method=GET,path="/style.css",tags=["web"]}]
 async fn stylesheet(r: RequestContext<Arc<Context>>) -> Result<Response<Body>, HttpError> {
-    web_access(&r)?;
-    content(
-        include_str!("../web/style.css").into(),
+    app_asset(
+        &r,
+        ha_app_ui::web_asset!("style.css"),
         "text/css; charset=utf-8",
     )
 }

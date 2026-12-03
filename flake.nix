@@ -50,6 +50,7 @@
           root = ./.;
           fileset = pkgs.lib.fileset.unions [
             ./Cargo.toml
+            ./build.rs
             ./Cargo.lock
             ./src
             ./web
