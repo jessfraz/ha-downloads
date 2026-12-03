@@ -5,6 +5,7 @@ use crate::media::{
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::RwLock,
@@ -360,7 +361,7 @@ impl From<LegacyStoredRequest> for StoredRequest {
 
 pub(crate) struct Store {
     directory: PathBuf,
-    state: RwLock<DurableState>,
+    state: RwLock<Arc<DurableState>>,
 }
 impl Store {
     pub async fn open(directory: PathBuf) -> Result<Self, ApiErrorCode> {
@@ -437,14 +438,23 @@ impl Store {
         }
         Ok(Self {
             directory,
-            state: RwLock::new(state),
+            state: RwLock::new(Arc::new(state)),
         })
     }
     pub(crate) async fn native_defaults(&self) -> NativeDefaults {
         self.state.read().await.defaults.clone()
     }
-    pub async fn snapshot(&self) -> DurableState {
-        self.state.read().await.clone()
+    pub async fn snapshot(&self) -> Arc<DurableState> {
+        Arc::clone(&*self.state.read().await)
+    }
+    pub(crate) async fn pending_request(&self, position: usize) -> Option<StoredRequest> {
+        let state = self.snapshot().await;
+        let mut pending = state
+            .requests
+            .iter()
+            .filter(|request| !matches!(request.checkpoint, Checkpoint::Complete));
+        let count = pending.clone().count();
+        pending.nth(position.checked_rem(count)?).cloned()
     }
     pub async fn update<T>(
         &self,
@@ -455,7 +465,7 @@ impl Store {
         // cancelled only during shutdown; its pre-effect checkpoints make an
         // unpublished transition safe to reconcile on restart.
         let mut guard = self.state.write().await;
-        let mut next = guard.clone();
+        let mut next = guard.as_ref().clone();
         let result = f(&mut next)?;
         if next.schema_version != 2 || next.requests.len() > 5000 {
             return Err(ApiErrorCode::InvalidArguments);
@@ -465,7 +475,7 @@ impl Store {
             return Err(ApiErrorCode::InvalidArguments);
         }
         persist(&self.directory, &bytes).await?;
-        *guard = next;
+        *guard = Arc::new(next);
         Ok(result)
     }
     pub async fn save_request(&self, request: StoredRequest) -> Result<(), ApiErrorCode> {
@@ -738,6 +748,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn worker_rotates_through_pending_requests_and_skips_completed_receipts() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(temp.path().join("media")).await.unwrap();
+        assert!(store.pending_request(0).await.is_none());
+        store
+            .update(|state| {
+                for (index, checkpoint) in [
+                    Checkpoint::Complete,
+                    Checkpoint::Prepared,
+                    Checkpoint::Complete,
+                    Checkpoint::Adding,
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    state
+                        .requests
+                        .push(stored(index as u8, LegacySubmission::Pending, checkpoint).into());
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        for (position, expected) in [(0, 1), (1, 3), (2, 1)] {
+            assert_eq!(
+                store.pending_request(position).await.unwrap().record.id,
+                RequestId::from_digest([expected; 32])
+            );
+        }
+        let before = store.snapshot().await;
+        store
+            .update(|state| {
+                for row in &mut state.requests {
+                    row.checkpoint = Checkpoint::Complete;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(store.pending_request(3).await.is_none());
+        assert!(matches!(
+            before.requests[1].checkpoint,
+            Checkpoint::Prepared
+        ));
+    }
+
+    #[tokio::test]
     async fn version_one_migration_commits_and_preserves_all_accepted_plans_and_bindings() {
         let temp = tempfile::tempdir().unwrap();
         let directory = temp.path().join("media");
@@ -884,8 +941,8 @@ mod tests {
         drop(store);
         let reopened = Store::open(directory.clone()).await.unwrap();
         assert!(
-            serde_json::to_vec(&reopened.snapshot().await).unwrap()
-                == serde_json::to_vec(&snapshot).unwrap()
+            serde_json::to_vec(reopened.snapshot().await.as_ref()).unwrap()
+                == serde_json::to_vec(snapshot.as_ref()).unwrap()
         );
         assert!(fs::read(directory.join("journal.json")).unwrap() == committed);
         assert!(

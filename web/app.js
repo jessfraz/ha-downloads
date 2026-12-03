@@ -1,4 +1,4 @@
-import { createAppNavigation, createImageLoader, createStatusFilterGroup, dismissOnBackdrop, isPlainNavigationClick, setButtonBusy } from "./app-kit.js?v=__HA_KIT_ASSET_ID__";
+import { createAppNavigation, createImageLoader, createStatusFilterGroup, dismissOnBackdrop, isPlainNavigationClick, readVisiblePages, setButtonBusy } from "./app-kit.js?v=__HA_KIT_ASSET_ID__";
 import { createLibraryDeletion } from "./library-deletion.js?v=__HA_APP_ASSET_ID__";
 import { shell } from "./shell.js?v=__HA_APP_ASSET_ID__";
 
@@ -1277,29 +1277,25 @@ const guidance = healthDisclosures();
         return result;
       };
       const result = await readPage();
-      let pages = append ? state.libraryPages + 1 : 1;
-      while (!append && pages < state.libraryPages && result.next_page && !controller.signal.aborted) {
-        params.set("page_token", result.next_page);
-        const next = await readPage();
-        result.items.push(...next.items);
-        result.next_page = next.next_page;
-        pages++;
-      }
+      const visible = await readVisiblePages(result, append ? 1 : state.libraryPages, controller.signal, cursor => {
+        params.set("page_token", cursor);
+        return readPage();
+      });
       if (state.libraryAbort !== controller || !state.active) return;
       for (const source of result.coverage) {
         if (source.state === "available") state.libraryStale.delete(source.source);
         else state.libraryStale.set(source.source,source.state);
       }
       if (!append) state.libraryRows.clear();
-      for (const entry of result.items) {
+      for (const entry of visible.items) {
         const id = identity(entry.media);
         if (!state.libraryRows.has(id)) firstAdded ??= id;
         state.library.set(id,entry.media);
         state.libraryRows.set(id,entry);
       }
-      state.libraryPages = pages;
+      state.libraryPages = append ? state.libraryPages + 1 : visible.pageCount;
       state.libraryCounts = result.counts;
-      state.libraryNext = result.next_page;
+      state.libraryNext = visible.nextPage;
       state.libraryLoaded = true;
       notice("library-notice", coverageText(result.coverage));
       renderLibrary();
