@@ -75,8 +75,8 @@
         <div class="section-heading"><h2>System health</h2><span id="stack-health-freshness" class="subtle">Checking</span></div>
         <div id="stack-health-components" class="stack-health-grid"></div>
         <p id="stack-health-note" class="media-muted"></p>
-        <details class="protection-details">
-          <summary>VPN and connection details</summary>
+        <details class="protection-details kit-disclosure">
+          <summary><span>VPN and connection details</span> <small id="protection-state">Checking</small></summary>
           <p class="media-muted scope-note">These VPN settings apply only to Downloads. Other Home Assistant apps keep their network settings.</p>
       <section class="connection-panel" id="connection-panel" data-tone="neutral" aria-labelledby="connection-title">
         <div class="connection-icon"><svg class="icon" aria-hidden="true"><use id="connection-symbol" href="#icon-shield"/></svg></div>
@@ -115,8 +115,8 @@
         </div>
       </section>
 
-      <details id="diagnostics-panel" class="surface" hidden>
-        <summary>Diagnostic details</summary>
+      <details id="diagnostics-panel" class="kit-disclosure" hidden>
+        <summary><span>Diagnostic details</span> <small id="diagnostic-state"></small></summary>
         <p id="diagnostic-history"></p>
         <ul id="diagnostic-checks"></ul>
         <p>Timestamped check changes and VPN warnings are available in this app’s Home Assistant Logs tab. Diagnostic counters reset when the app restarts.</p>
