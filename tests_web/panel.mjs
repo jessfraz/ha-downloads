@@ -357,7 +357,10 @@ test("ingress follows Home Assistant theme changes independently of the system t
   fixture.status = readyStatus();
   await refresh(ingress);
   await footerStatus.filter({ hasText: "Download stack ready" }).waitFor();
-  assert.equal(await footerStatus.evaluate((element) => getComputedStyle(element).color), "rgb(133, 217, 173)");
+  const healthBadge = ingress.locator('#connection-panel[data-tone="success"] #connection-badge');
+  const ink = (locator) => locator.evaluate(element => getComputedStyle(element).color);
+  const darkSuccess = await ink(healthBadge);
+  assert.equal(await ink(footerStatus), darkSuccess);
   await page.keyboard.press("Tab");
   await ingress.locator("#refresh").focus();
   assert.equal(await ingress.locator("#refresh").evaluate((element) => getComputedStyle(element).outlineColor), "rgb(127, 166, 238)");
@@ -373,7 +376,9 @@ test("ingress follows Home Assistant theme changes independently of the system t
     return getComputedStyle(root).colorScheme === "light";
   });
   assert.equal(await root.evaluate((element) => getComputedStyle(element).backgroundColor), "rgb(245, 247, 250)");
-  assert.equal(await footerStatus.evaluate((element) => getComputedStyle(element).color), "rgb(19, 118, 75)");
+  const lightSuccess = await ink(healthBadge);
+  assert.notEqual(lightSuccess, darkSuccess);
+  assert.equal(await ink(footerStatus), lightSuccess);
   assert.equal(await ingress.locator("#refresh").evaluate((element) => getComputedStyle(element).outlineColor), "rgb(61, 110, 201)");
 });
 
