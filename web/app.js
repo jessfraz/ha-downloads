@@ -147,7 +147,7 @@ const guidance = healthDisclosures();
     byId("connection-message").textContent = message;
     byId("connection-badge").textContent = badge;
     byId("protection-state").textContent = badge;
-    byId("connection-symbol").setAttribute("href", tone === "failure" ? "#icon-alert" : "#icon-shield");
+    byId("connection-symbol").setAttribute("href", tone === "danger" ? "#icon-alert" : "#icon-shield");
     announce(`${title}. ${message}`);
   }
 
@@ -243,7 +243,7 @@ const guidance = healthDisclosures();
     ]) {
       setCheck(name, state === "verified" ? "Verified" : state === "failed" ? "Check failed" : "Unverified",
         state === "verified" ? verifiedDetail : state === "failed" ? "Connection needs attention." : "Waiting for connection checks.",
-        state === "verified" ? "success" : state === "failed" ? "failure" : "neutral");
+        state === "verified" ? "success" : state === "failed" ? "danger" : "neutral");
     }
     const downloaderLabels = { running: queuePaused ? "Queue paused" : "Running", starting: "Starting", stopped: "Stopped" };
     setCheck("downloader", modulesUnavailable ? "Needs attention" : downloaderLabels[status.downloader.state], modulesUnavailable
@@ -272,13 +272,13 @@ const guidance = healthDisclosures();
       setBanner("Downloads is stopping", message || "The app is shutting down its connection and downloader.", "Stopping");
       showHelp("Stopping safely", "Wait for the app to finish stopping before starting it again.");
     } else if (status.state === "degraded" && status.downloader.state === "stopped") {
-      setBanner("Downloads stopped", message || "A protected service stopped. Review the app logs.", "Needs attention", "failure");
+      setBanner("Downloads stopped", message || "A protected service stopped. Review the app logs.", "Needs attention", "danger");
       showHelp("Check the app logs", "Review the reported failure in Home Assistant before restarting the app.");
     } else if (failed) {
-      setBanner("Protection check failed", message || "The connection checks need attention before requests can start.", "Needs attention", "failure");
+      setBanner("Protection check failed", message || "The connection checks need attention before requests can start.", "Needs attention", "danger");
       showHelp("Check the app logs", "Review the VPN settings and app logs in Home Assistant. Requests stay disabled until the connection checks pass.");
     } else if (modulesUnavailable) {
-      setBanner("Downloader needs attention", message, "Needs attention", "failure");
+      setBanner("Downloader needs attention", message, "Needs attention", "danger");
       showHelp("Update the app", "The downloader's required native modules are unavailable. Install the corrected app version in Home Assistant.");
     } else if (status.state === "degraded" || status.state === "ready") {
       setBanner(vpnConnected ? "Downloads unavailable" : status.vpn.state === "unknown" ? "VPN status unavailable" : status.vpn.state === "unhealthy" ? "VPN health check failed" : "VPN connection interrupted",
@@ -1223,7 +1223,7 @@ const guidance = healthDisclosures();
     if (card.progress) card.progress.remove();
     card.progress = progress;
     if (progress) card.copy.append(progress);
-    card.row.dataset.tone = card.badge.dataset.tone = libraryTones[status];
+    card.row.dataset.tone = libraryTones[status];
     card.badge.textContent = status === "partial" || status === "unverified" ? libraryLabels[status] : acquisitionLabel(media.acquisition);
     return card.row;
   }
