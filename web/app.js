@@ -147,7 +147,7 @@ const guidance = healthDisclosures();
     byId("connection-message").textContent = message;
     byId("connection-badge").textContent = badge;
     byId("protection-state").textContent = badge;
-    byId("connection-symbol").setAttribute("href", tone === "failure" ? "#icon-alert" : "#icon-shield");
+    byId("connection-symbol").setAttribute("href", tone === "danger" ? "#icon-alert" : "#icon-shield");
     announce(`${title}. ${message}`);
   }
 
@@ -243,7 +243,7 @@ const guidance = healthDisclosures();
     ]) {
       setCheck(name, state === "verified" ? "Verified" : state === "failed" ? "Check failed" : "Unverified",
         state === "verified" ? verifiedDetail : state === "failed" ? "Connection needs attention." : "Waiting for connection checks.",
-        state === "verified" ? "success" : state === "failed" ? "failure" : "neutral");
+        state === "verified" ? "success" : state === "failed" ? "danger" : "neutral");
     }
     const downloaderLabels = { running: queuePaused ? "Queue paused" : "Running", starting: "Starting", stopped: "Stopped" };
     setCheck("downloader", modulesUnavailable ? "Needs attention" : downloaderLabels[status.downloader.state], modulesUnavailable
@@ -272,13 +272,13 @@ const guidance = healthDisclosures();
       setBanner("Downloads is stopping", message || "The app is shutting down its connection and downloader.", "Stopping");
       showHelp("Stopping safely", "Wait for the app to finish stopping before starting it again.");
     } else if (status.state === "degraded" && status.downloader.state === "stopped") {
-      setBanner("Downloads stopped", message || "A protected service stopped. Review the app logs.", "Needs attention", "failure");
+      setBanner("Downloads stopped", message || "A protected service stopped. Review the app logs.", "Needs attention", "danger");
       showHelp("Check the app logs", "Review the reported failure in Home Assistant before restarting the app.");
     } else if (failed) {
-      setBanner("Protection check failed", message || "The connection checks need attention before requests can start.", "Needs attention", "failure");
+      setBanner("Protection check failed", message || "The connection checks need attention before requests can start.", "Needs attention", "danger");
       showHelp("Check the app logs", "Review the VPN settings and app logs in Home Assistant. Requests stay disabled until the connection checks pass.");
     } else if (modulesUnavailable) {
-      setBanner("Downloader needs attention", message, "Needs attention", "failure");
+      setBanner("Downloader needs attention", message, "Needs attention", "danger");
       showHelp("Update the app", "The downloader's required native modules are unavailable. Install the corrected app version in Home Assistant.");
     } else if (status.state === "degraded" || status.state === "ready") {
       setBanner(vpnConnected ? "Downloads unavailable" : status.vpn.state === "unknown" ? "VPN status unavailable" : status.vpn.state === "unhealthy" ? "VPN health check failed" : "VPN connection interrupted",
@@ -952,7 +952,11 @@ const guidance = healthDisclosures();
     const children = [title];
     if (state.detailBusy && !media && !state.download && !state.detailRequest) children.push(node("p", "media-detail-meta", "Checking the native media manager…"));
     if (state.detailError && !state.download) children.push(detailWarning(state.detailError === "not_found" ? target.kind === "download" ? "This download is no longer in the active queue. It may have finished or been removed; completion has not been verified." : "This item is no longer available. The link has been kept so it can be checked again." : "Details could not be reached. This does not confirm that the download finished. Refresh details to try again."));
-    if (state.detailRequest) children.push(node("p", "media-feedback", recordFeedback(state.detailRequest)));
+    if (state.detailRequest) {
+      const feedback = node("p", "media-feedback", recordFeedback(state.detailRequest));
+      feedback.dataset.tone = submissionTone(state.detailRequest);
+      children.push(feedback);
+    }
     if (media) {
       children.push(node("p", "media-detail-meta", `${media.year || "Year unknown"} · ${detailStatus(media)}`));
       const hero = node("div", "detail-hero"); hero.append(poster(media)); if (media.overview) hero.append(node("p", "media-overview", media.overview)); children.push(hero);
@@ -1018,7 +1022,7 @@ const guidance = healthDisclosures();
     const readinessNote = node("p", "media-preference-summary"); readinessNote.id = "request-readiness-note"; children.push(readinessNote);
     const requestButton = button("Request", "media-primary", submitRequest); requestButton.id = "request-media"; children.push(requestButton);
     children.push(node("p", "media-disclosure", "Radarr and Sonarr choose releases using your saved quality rules. Imported does not mean Plex playback has been verified."));
-    if (state.feedback && (!state.feedback.identity || state.feedback.identity === identity(media))) { const feedback = node("div", "media-feedback", state.feedback.text); feedback.setAttribute("role", "status"); feedback.dataset.state = state.feedback.error ? "error" : "info";
+    if (state.feedback && (!state.feedback.identity || state.feedback.identity === identity(media))) { const feedback = node("div", "media-feedback", state.feedback.text); feedback.setAttribute("role", "status"); feedback.dataset.tone = state.feedback.tone;
       if (state.pending) { const check = button("Check request status", "media-link", recoverPending); check.id = "detail-check-request"; feedback.append(check); if (state.pending.allowRetry && identity(state.pending.input) === identity(media)) feedback.append(retryOriginalButton("detail-retry-request")); }
       children.push(feedback); }
     addDeletionAction(children, media);
@@ -1118,6 +1122,11 @@ const guidance = healthDisclosures();
   function storePending() {
     try { state.pending ? sessionStorage.setItem(pendingStorage, JSON.stringify(state.pending)) : sessionStorage.removeItem(pendingStorage); } catch { /* Requests still stay bound in the backend if session storage is disabled. */ }
   }
+  function submissionTone(record) {
+    if (record.submission.state === "failed") return "danger";
+    if (record.submission.state === "reconciling") return "warning";
+    return "info";
+  }
   function recordFeedback(record) {
     const submission = record.submission;
     if (submission.state === "applied") return submission.result?.effect === "already_satisfied" ? "The manager reports this selection is already satisfied. Playback has not been verified." : submission.result?.search?.state === "queued" ? "Request accepted and search queued. This is not downloaded yet." : "Monitoring settings applied. No initial download search was requested.";
@@ -1130,7 +1139,7 @@ const guidance = healthDisclosures();
     state.requests = state.requests.filter((r) => r.id !== record.id).concat(record);
     state.acceptedSelections.set(record.id, record);
     if (state.pending) { state.pending = null; storePending(); }
-    state.feedback = { text: recordFeedback(record), error: record.submission.state === "failed", identity: identity(record.input) };
+    state.feedback = { text: recordFeedback(record), tone: submissionTone(record), identity: identity(record.input) };
     renderDetail(); renderActivity(); updateUnknownNotice(); announce(state.feedback.text);
   }
   async function recoverPending() {
@@ -1140,8 +1149,8 @@ const guidance = healthDisclosures();
       if (state.pending !== pending || !state.active) return; applyReceipt(record);
     } catch (error) {
       if (state.pending !== pending || !state.active) return;
-      if (error instanceof ApiError && error.status === 404) { pending.uncertain = true; pending.allowRetry = !pending.retiredFormat; storePending(); state.feedback = { text: pending.retiredFormat ? "This earlier submission uses a retired format. Keep checking its original receipt; it will not be resubmitted or replaced automatically." : "No receipt is available yet. The original submission may still be running. Check again, or explicitly retry the exact original request with its original key.", identity: identity(pending.input) }; }
-      else { pending.uncertain = true; pending.allowRetry = !pending.retiredFormat; storePending(); state.feedback = { text: "The request outcome is still unknown. Check status again when Downloads is reachable. No new request was submitted.", error: true, identity: identity(pending.input) }; }
+      if (error instanceof ApiError && error.status === 404) { pending.uncertain = true; pending.allowRetry = !pending.retiredFormat; storePending(); state.feedback = { text: pending.retiredFormat ? "This earlier submission uses a retired format. Keep checking its original receipt; it will not be resubmitted or replaced automatically." : "No receipt is available yet. The original submission may still be running. Check again, or explicitly retry the exact original request with its original key.", tone: "warning", identity: identity(pending.input) }; }
+      else { pending.uncertain = true; pending.allowRetry = !pending.retiredFormat; storePending(); state.feedback = { text: "The request outcome is still unknown. Check status again when Downloads is reachable. No new request was submitted.", tone: "warning", identity: identity(pending.input) }; }
       renderDetail(); renderActivity(); updateUnknownNotice(); announce(state.feedback.text);
     }
   }
@@ -1155,7 +1164,7 @@ const guidance = healthDisclosures();
     const pending = state.pending;
     if (!pending || !pending.allowRetry || pending.posting || pending.retiredFormat || !state.system?.capabilities.request) return;
     pending.uncertain = true; pending.allowRetry = false; pending.posting = true; storePending();
-    state.feedback = { text: "Retrying only the original selection with its original request key.", identity: identity(pending.input) };
+    state.feedback = { text: "Retrying only the original selection with its original request key.", tone: "info", identity: identity(pending.input) };
     renderDetail(); renderActivity();
     await postPending(pending);
   }
@@ -1163,7 +1172,7 @@ const guidance = healthDisclosures();
     const media = state.selected; if (!media || media.request?.state !== "ready" || by("request-media")?.disabled || state.pending) return;
     if (!requestReady()) { updateRequestButton(); return; }
     const input = media.kind === "movie" ? { kind: "movie", tmdb_id: media.tmdb_id, intent: { mode: state.mode } } : { kind: "series", tvdb_id: media.tvdb_id, intent: state.mode === "monitor_only" ? { mode: "monitor_only" } : { mode: "search_now", scope: { kind: "seasons", numbers: [...state.seasons].sort((a, b) => a - b) } } };
-    const pending = { key: requestKey(), input, title: media.title, posting: true, allowRetry: false, uncertain: true }; state.pending = pending; storePending(); state.feedback = { text: "Submitting this exact selection…", identity: identity(input) }; renderDetail();
+    const pending = { key: requestKey(), input, title: media.title, posting: true, allowRetry: false, uncertain: true }; state.pending = pending; storePending(); state.feedback = { text: "Submitting this exact selection…", tone: "info", identity: identity(input) }; renderDetail();
     await postPending(pending, true);
   }
   async function postPending(pending, originalAttempt = false) {
@@ -1173,13 +1182,13 @@ const guidance = healthDisclosures();
       if (state.pending !== pending || !state.active) return;
       if (error instanceof ApiError && error.status < 500 && priorUncertainty) {
         pending.posting = false; pending.allowRetry = !pending.retiredFormat; storePending();
-        state.feedback = { text: "This retry was rejected, but the original submission still has an unverified outcome. Its original key and selection were kept. Check its receipt again; no new request was created.", error: true, identity: identity(pending.input) };
+        state.feedback = { text: "This retry was rejected, but the original submission still has an unverified outcome. Its original key and selection were kept. Check its receipt again; no new request was created.", tone: "warning", identity: identity(pending.input) };
         renderDetail(); renderActivity();
       } else if (error instanceof ApiError && error.status < 500) {
         state.pending = null; storePending();
-        state.feedback = { text: error.message, error: true };
+        state.feedback = { text: error.message, tone: "danger" };
         renderDetail();
-      } else { pending.uncertain = true; pending.posting = false; pending.allowRetry = !pending.retiredFormat; storePending(); state.feedback = { text: "The connection ended before the request outcome was known. Checking the original request, without submitting it again.", identity: identity(pending.input) }; renderDetail(); await recoverPending(); }
+      } else { pending.uncertain = true; pending.posting = false; pending.allowRetry = !pending.retiredFormat; storePending(); state.feedback = { text: "The connection ended before the request outcome was known. Checking the original request, without submitting it again.", tone: "warning", identity: identity(pending.input) }; renderDetail(); await recoverPending(); }
     } finally { if (state.pending === pending) { pending.posting = false; storePending(); } }
   }
   function progressElement(acquisition, lastSeen = false) {
@@ -1223,7 +1232,7 @@ const guidance = healthDisclosures();
     if (card.progress) card.progress.remove();
     card.progress = progress;
     if (progress) card.copy.append(progress);
-    card.row.dataset.tone = card.badge.dataset.tone = libraryTones[status];
+    card.row.dataset.tone = libraryTones[status];
     card.badge.textContent = status === "partial" || status === "unverified" ? libraryLabels[status] : acquisitionLabel(media.acquisition);
     return card.row;
   }

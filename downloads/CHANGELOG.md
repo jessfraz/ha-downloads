@@ -1,3 +1,9 @@
+# 0.7.6
+
+- Show submitted requests and active deletions as progress, reserve warnings for
+  uncertain outcomes, and use red for confirmed failures. Library rows and
+  health checks share the same status colors.
+
 # 0.7.0
 
 - Bookmark Search, Library status filters, Activity, and title details through Home Assistant. Typed search text stays out of new links.
