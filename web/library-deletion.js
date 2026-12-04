@@ -121,12 +121,16 @@ export function createLibraryDeletion({ api, onChange }) {
     else receipts.set(key, { review: record, upstreamId: prior?.upstreamId ?? media.library.upstream_id, observedAbsent: prior?.observedAbsent ?? false });
     onChange(media, removedFromManager(record.state) && !removedFromManager(prior?.review.state));
   }
+  function setStatus(message, tone = "neutral") {
+    status.textContent = message;
+    status.dataset.tone = tone;
+  }
   async function preview() {
     if (busy) return;
     checking = false;
     reviewedOnServer = false;
     review = null;
-    status.textContent = "";
+    setStatus("");
     render();
     setBusy(true);
     try {
@@ -137,7 +141,7 @@ export function createLibraryDeletion({ api, onChange }) {
       render();
     } catch (error) {
       explanation.textContent = "";
-      status.textContent = messages[error.code] || "The title could not be reviewed for deletion.";
+      setStatus(messages[error.code] || "The title could not be reviewed for deletion.", "warning");
     } finally {
       setBusy(false);
       cancel.focus();
@@ -147,13 +151,13 @@ export function createLibraryDeletion({ api, onChange }) {
     if (busy || !checking || !review) return;
     setBusy(true);
     reviewedOnServer = false;
-    status.textContent = "Checking deletion status…";
+    setStatus("Checking deletion status…", "info");
     try {
       remember(checkedRecord(await api(`library-deletions/status/${review.id}`), media, review.id));
       reviewedOnServer = review.state === "reviewed";
-      status.textContent = "";
+      setStatus("");
     } catch (error) {
-      status.textContent = messages[error.code] || "The deletion status is unavailable. Refresh when Downloads is reachable.";
+      setStatus(messages[error.code] || "The deletion status is unavailable. Refresh when Downloads is reachable.", "warning");
     } finally {
       render();
       setBusy(false);
@@ -166,16 +170,16 @@ export function createLibraryDeletion({ api, onChange }) {
     remember(review);
     render();
     setBusy(true);
-    status.textContent = "Deleting from library…";
+    setStatus("Deleting from library…", "info");
     try {
       remember(checkedRecord(await api(`library-deletions/confirm/${review.id}`, { method: "POST" }), media, review.id));
-      status.textContent = "";
+      setStatus("");
     } catch (error) {
       if (error.code === "library_review_changed" || error.code === "library_download_active") {
         receipts.delete(identityKey(media));
         review = null;
         onChange(media, false);
-        status.textContent = messages[error.code];
+        setStatus(messages[error.code], "warning");
       } else {
         // A lost response can leave the original request in flight. Only read its receipt.
         setBusy(false);
@@ -195,7 +199,7 @@ export function createLibraryDeletion({ api, onChange }) {
     reviewedOnServer = false;
     review = receipts.get(identityKey(media))?.review;
     checking = Boolean(review);
-    status.textContent = "";
+    setStatus("");
     render();
     dialog.showModal();
     cancel.focus();
