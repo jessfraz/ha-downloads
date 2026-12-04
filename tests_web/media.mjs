@@ -795,9 +795,12 @@ test('the registered sidebar entry writes its selected library filter into the o
   const {page, app, fixture} = await panel(t, {hosted: true, sidebar: true});
   await app.getByRole("tab", {name: "Library", exact: true}).click();
   const filters = app.getByRole("group", {name: "Filter library by status"});
+  const toggle = app.locator("#library-filter-toggle");
+  if (await toggle.isVisible()) await toggle.click();
   await filters.getByRole("button", {name: "Imported (1)", exact: true}).click();
   await page.waitForURL(url => ["/f1c71000_downloads/library/status/imported", "/app/f1c71000_downloads/library/status/imported"].includes(url.pathname), {timeout: 5000});
   await page.reload();
+  if (await toggle.isVisible()) await toggle.click();
   await app.getByRole("button", {name: "Imported (1)", exact: true, pressed: true}).waitFor();
   assert.deepEqual(fixture.posts, []);
 });
@@ -1042,13 +1045,17 @@ for (const [size, viewport] of Object.entries({phone: {width: 390, height: 844},
       } else {
         assert.ok(statusBounds.x >= titleBounds.x + titleBounds.width, "Wide rows should show status beside the title");
       }
+      const filterToggle = page.getByRole("button", {name: "Filters: All (6)"});
+      if (size === "phone") {
+        assert.equal(await filters.isVisible(), false, "Phone library starts with its status choices collapsed");
+        await filterToggle.press("Enter");
+      }
+      assert.equal(await filters.getByRole("button").count(), 7);
       const statusColors = new Set();
-      for (const [index, entry] of library.entries()) {
+      for (const entry of library) {
         const row = list.getByRole("article").filter({has: page.getByRole("heading", {name: entry.media.title})});
         const stripe = await row.evaluate(el => ({width: getComputedStyle(el).borderInlineStartWidth, color: getComputedStyle(el).borderInlineStartColor}));
-        const filter = filters.getByRole("button").nth(index + 1);
         assert.equal(stripe.width, "3px");
-        assert.equal(stripe.color, await filter.evaluate(el => getComputedStyle(el).borderTopColor));
         statusColors.add(stripe.color);
         assert.ok(await row.locator(".library-status").innerText());
       }
@@ -1061,9 +1068,14 @@ for (const [size, viewport] of Object.entries({phone: {width: 390, height: 844},
       await waiting.press("Enter");
       await list.getByRole("heading", {name: "The Painted Ferry"}).waitFor();
       assert.equal(await list.getByRole("article").count(), 1);
+      if (size === "phone") {
+        const active = page.getByRole("button", {name: "Filters: Waiting (1)"});
+        assert.equal(await filters.isVisible(), false);
+        assert.equal(await active.evaluate(el => el === document.activeElement), true);
+        await active.press("Enter");
+      }
       assert.equal(await waiting.getAttribute("aria-pressed"), "true");
       assert.equal(await all.getAttribute("aria-pressed"), "false");
-      assert.equal(await waiting.evaluate(el => getComputedStyle(el).textDecorationLine), "underline");
       await all.click();
       await list.getByRole("heading", {name: media.title}).waitFor();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);

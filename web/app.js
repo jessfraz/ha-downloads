@@ -145,7 +145,6 @@ const guidance = healthDisclosures();
     byId("connection-panel").dataset.tone = tone;
     byId("connection-title").textContent = title;
     byId("connection-message").textContent = message;
-    byId("connection-badge").textContent = badge;
     byId("protection-state").textContent = badge;
     byId("connection-symbol").setAttribute("href", tone === "danger" ? "#icon-alert" : "#icon-shield");
     announce(`${title}. ${message}`);
@@ -219,7 +218,7 @@ const guidance = healthDisclosures();
     byId("connection-help").hidden = true;
     byId("app-version").textContent = status.version.slice(0, 40);
     byId("app-version").hidden = false;
-    shell.setStatus(ready ? "Download stack ready" : setup ? "Setup needed" : "Download stack not ready", ready ? "ok" : setup ? "neutral" : "stale");
+    shell.setStatus(ready ? "" : setup ? "VPN setup needed" : "VPN and downloader not ready", setup || ready ? "neutral" : "stale");
     const checkedAt = status.health?.checked_at_unix_ms;
     byId("last-checked").textContent = status.health !== undefined && !Number.isFinite(checkedAt)
       ? "Checks unavailable"
@@ -1202,9 +1201,18 @@ const guidance = healthDisclosures();
     waiting: "Waiting", attention: "Needs attention", unverified: "Not verified",
   };
   const libraryTones = { imported: "success", partial: "partial", in_progress: "info", waiting: "warning", attention: "danger", unverified: "neutral" };
+  const filterToggle = by("library-filter-toggle");
+  filterToggle.addEventListener("click", () => {
+    const open = filterToggle.getAttribute("aria-expanded") === "true";
+    filterToggle.setAttribute("aria-expanded", String(!open));
+  });
   const filters = createStatusFilterGroup(by("library-filters"), {
     label: "Filter library by status",
     onSelect: status => {
+      if (filterToggle.getClientRects().length) {
+        filterToggle.focus({ preventScroll: true });
+        filterToggle.setAttribute("aria-expanded", "false");
+      }
       if (status !== state.libraryFilter) navigate({ ...state.route, status, target: null });
     },
   });
@@ -1239,12 +1247,15 @@ const guidance = healthDisclosures();
   function renderLibrary() {
     const counts = state.libraryCounts;
     const total = counts ? Object.values(counts).reduce((sum, count) => sum + count, 0) : null;
-    filters.update([
+    const choices = [
       { id: "", label: "All", count: total, tone: "neutral" },
       ...Object.entries(libraryLabels).map(([id, label]) => ({
         id, label, tone: libraryTones[id], count: counts ? counts[id] ?? 0 : null,
       })),
-    ], state.libraryFilter);
+    ];
+    filters.update(choices, state.libraryFilter);
+    const selected = choices.find(choice => choice.id === state.libraryFilter);
+    filterToggle.textContent = `Filters: ${selected.label}${selected.count === null ? "" : ` (${selected.count})`}`;
     const list = by("library-list");
     const focused = document.activeElement;
     const ownedFocus = list.contains(focused);
