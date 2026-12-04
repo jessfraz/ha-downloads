@@ -196,8 +196,27 @@ test("mobile detail modal, theme, keyboard tabs, and true imported labels remain
   await page.getByRole("button", { name: "Primer, 2004, movie" }).click();
   await page.getByRole("button", { name: "Request movie", exact: true }).waitFor();
   await capture(page, "downloads-media-desktop-dark.png");
-  await page.emulateMedia({ colorScheme: "light" });
-  await page.waitForFunction(() => getComputedStyle(document.getElementById("request-media")).color === "rgb(0, 0, 0)");
+  const requestButton = page.getByRole("button", { name: "Request movie", exact: true });
+  for (const colorScheme of ["dark", "light"]) {
+    await page.emulateMedia({colorScheme});
+    const contrast = await requestButton.evaluate(button => {
+      const style = getComputedStyle(button);
+      const sample = document.createElement("canvas").getContext("2d", {willReadFrequently: true});
+      const luminance = color => {
+        sample.fillStyle = color;
+        sample.fillRect(0, 0, 1, 1);
+        const [r, g, b] = Array.from(sample.getImageData(0, 0, 1, 1).data, byte => {
+          const value = byte / 255;
+          return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const ink = luminance(style.color);
+      const fill = luminance(style.backgroundColor);
+      return (Math.max(ink, fill) + 0.05) / (Math.min(ink, fill) + 0.05);
+    });
+    assert.ok(contrast >= 4.5, `Request action contrast in ${colorScheme} mode: ${contrast.toFixed(2)}:1`);
+  }
   await capture(page, "downloads-media-desktop-light.png");
   assert.deepEqual(fixture.errors, []);
 });
@@ -558,8 +577,9 @@ test('Library details open a real modal over Library, keep rich imported context
 
 test('Activity details show native release, progress, source and import facts without switching Search or claiming imported', async (t) => {
   const item = { id: 'radarr:1', media: { kind: 'movie', tmdb_id: 14337 }, title: 'Primer', episode: null, acquisition: { state: 'importing' } };
-  const { page, fixture } = await panel(t, { queue: [item] });
-  fixture.movieDetail = { ...movie(), library: { state: 'managed', upstream_id: 9 }, acquisition: { state: 'importing' } };
+  const request = receipt({kind: 'movie', tmdb_id: 14337, intent: {mode: 'search_now'}});
+  const { page, fixture } = await panel(t, { queue: [item], requests: [request] });
+  fixture.movieDetail = { ...movie(), library: { state: 'managed', upstream_id: 9 }, acquisition: { state: 'unknown' } };
   fixture.downloads.set(item.id, download(item, { status: 'completed', progress: { completed_bytes: 8589934592, total_bytes: 8589934592, remaining_bytes: 0 }, remaining_seconds: 0, import_status: 'pending', warnings: [{ code: 'import_blocked', severity: 'warning', message: 'Import is waiting for the native media manager.' }] }));
   await page.getByRole('tab', { name: /^Activity/ }).click();
   await page.locator('#activity-queue-radarr-1-details').click();
@@ -567,6 +587,7 @@ test('Activity details show native release, progress, source and import facts wi
   await page.getByRole('dialog', { name: 'Primer', exact: true }).waitFor();
   assert.equal(new URL(page.url()).hash, '#/activity/download/radarr%3A1');
   const detail = page.locator('#media-detail');
+  assert.equal(await detail.locator('.media-detail-meta').first().innerText(), '2004 · Movie');
   assert.match(await detail.innerText(), /Primer\.2160p\.REMUX/); assert.match(await detail.innerText(), /Transfer complete/);
   assert.match(await detail.innerText(), /Waiting to import/); assert.match(await detail.innerText(), /8 GiB of 8 GiB/);
   assert.match(await detail.innerText(), /Bluray-2160p/); assert.match(await detail.innerText(), /SABnzbd/);
@@ -712,6 +733,7 @@ test('completed imports started outside Downloads show separate Plex and subtitl
   await page.getByRole('tab', { name: /^Activity/ }).click();
   const completed = page.locator('#completed-list');
   await completed.getByRole('heading', { name: 'Primer', exact: true }).waitFor();
+  assert.equal(await page.locator('#activity-empty').innerText(), 'No requests or downloads in progress.');
   assert.match(await completed.innerText(), /Bluray-2160p/);
   assert.match(await completed.innerText(), /Plex library: unavailable \(authentication required\)/);
   assert.match(await completed.innerText(), /Subtitles: not verified \(Plex library unverified\)/);

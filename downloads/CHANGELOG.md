@@ -1,3 +1,9 @@
+# 0.7.8
+
+- Restore readable request buttons after a theme change. Hide empty-state text
+  when completed imports are present and show transfer progress in place of a
+  stale queued receipt.
+
 # 0.7.7
 
 - Keep the current status and count visible in the phone library. Show the full
