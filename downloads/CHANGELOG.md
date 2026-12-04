@@ -1,3 +1,8 @@
+# 0.7.7
+
+- Keep the current status and count visible in the phone library. Show the full
+  filters on demand, and keep confirmed deletion and download faults clear.
+
 # 0.7.6
 
 - Show submitted requests and active deletions as progress, reserve warnings for
