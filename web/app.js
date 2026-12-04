@@ -803,16 +803,6 @@ const guidance = healthDisclosures();
     const action = button("Open Activity", "media-link", () => { changeView("activity"); (by("activity-check-request") || by("activity-tab")).focus(); }); action.id = "unknown-request-activity";
     container.append(action); if (restoreFocus) action.focus();
   }
-  function updatePrimaryContrast(element) {
-    if (element.disabled) { element.style.removeProperty("color"); return; }
-    const color = getComputedStyle(element).backgroundColor;
-    if (!color.startsWith("rgb(" ) && !color.startsWith("rgba(")) return;
-    const rgb = color.match(/[\d.]+/g)?.slice(0, 3).map(Number);
-    if (!rgb || rgb.length !== 3) return;
-    const linear = rgb.map((channel) => { const value = channel / 255; return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4; });
-    const luminance = linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722;
-    element.style.color = luminance > 0.179 ? "#000" : "#fff";
-  }
   const reasonLabels = {
     upstream_health: "The media manager needs attention", indexer_unavailable: "No usable indexer is available",
     download_client_unavailable: "The downloader is unavailable", storage_unavailable: "The selected library storage is unavailable",
@@ -869,7 +859,6 @@ const guidance = healthDisclosures();
     element.disabled = !state.system?.capabilities.request || state.detailBusy || !state.detailVerified || !eligible || !requestReady() || noScope || complete || activeMovie || accepted || unknown;
     updateUnknownNotice();
     element.textContent = unknown ? state.pending.posting ? "Submitting request…" : "Outcome unverified" : state.detailBusy ? "Loading title…" : complete ? "Already imported" : activeMovie ? "Already in progress" : accepted ? state.mode === "monitor_only" ? "Monitoring configured" : "Request accepted" : state.mode === "monitor_only" ? "Monitor in media manager" : media?.kind === "series" ? "Get selected seasons" : "Request movie";
-    updatePrimaryContrast(element);
   }
   function bytes(value) {
     if (value === null) return "Not reported";
@@ -957,7 +946,11 @@ const guidance = healthDisclosures();
       children.push(feedback);
     }
     if (media) {
-      children.push(node("p", "media-detail-meta", `${media.year || "Year unknown"} · ${detailStatus(media)}`));
+      const transferOnly = target.kind === "download" && state.download
+        && ["unknown", "not_requested"].includes(media.acquisition.state);
+      const kind = media.kind === "movie" ? "Movie" : "TV show";
+      const subtitle = transferOnly ? kind : detailStatus(media);
+      children.push(node("p", "media-detail-meta", `${media.year || "Year unknown"} · ${subtitle}`));
       const hero = node("div", "detail-hero"); hero.append(poster(media)); if (media.overview) hero.append(node("p", "media-overview", media.overview)); children.push(hero);
       children.push(...metadataChildren(media));
       if (media.kind === "series") {
@@ -1393,7 +1386,7 @@ const guidance = healthDisclosures();
     by("completed-more").disabled = state.importsLoading;
     by("activity-list").replaceChildren(...unresolved, ...queueRows, ...requestRows);
     by("activity-empty").hidden = unresolved.length + queueRows.length + requestRows.length > 0;
-    by("activity-empty").textContent = state.activityLoaded ? "No activity was returned by the available sources." : "Loading activity…";
+    by("activity-empty").textContent = state.activityLoaded ? "No requests or downloads in progress." : "Loading activity…";
     by("activity-more").hidden = !state.queueNext && !state.requestsNext;
     const count = unresolved.length + state.queue.length + state.requests.filter((r) => ["pending", "applying", "reconciling"].includes(r.submission.state) && !queuedIdentities.has(identity(r.input))).length;
     by("activity-count").textContent = String(count); by("activity-count").hidden = count === 0;
