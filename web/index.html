@@ -85,11 +85,15 @@
           <h2 id="connection-title">Checking your connection</h2>
           <p id="connection-message">Checking the VPN and protection before reporting readiness.</p>
         </div>
-        <span class="kit-status-badge connection-badge" id="connection-badge">Checking</span>
       </section>
 
-      <section class="status-section" aria-labelledby="status-title">
-        <div class="section-heading"><h2 id="status-title">Connection checks</h2><span class="subtle">Updates automatically</span></div>
+      <section id="connection-help" class="surface help-panel" aria-labelledby="help-title" hidden>
+        <svg class="icon" aria-hidden="true"><use href="#icon-info"/></svg>
+        <div><h2 id="help-title">Waiting for a secure connection</h2><p id="help-message">Requests become available once the connection checks pass.</p></div>
+      </section>
+
+      <details class="status-section kit-disclosure">
+        <summary>Connection checks</summary>
         <div class="status-grid">
           <article class="status-card" id="vpn-card" data-tone="neutral">
             <div class="card-heading"><svg class="icon" aria-hidden="true"><use href="#icon-network"/></svg><h3>VPN tunnel</h3></div>
@@ -113,7 +117,7 @@
             <p class="check-detail" id="downloader-detail">Waiting for status.</p>
           </article>
         </div>
-      </section>
+      </details>
 
       <details id="diagnostics-panel" class="kit-disclosure" hidden>
         <summary><span>Diagnostic details</span> <small id="diagnostic-state"></small></summary>
@@ -132,10 +136,7 @@
         </ol>
       </section>
 
-      <section id="connection-help" class="surface help-panel" aria-labelledby="help-title" hidden>
-        <svg class="icon" aria-hidden="true"><use href="#icon-info"/></svg>
-        <div><h2 id="help-title">Waiting for a secure connection</h2><p id="help-message">Requests become available once the connection checks pass.</p></div>
-      </section>
+
         </details>
       </section>
 
@@ -161,6 +162,7 @@
         </section>
         <section id="library-panel" role="tabpanel" aria-labelledby="library-tab" hidden>
           <div class="media-heading"><h2>Your library</h2><p>What Radarr and Sonarr already manage.</p></div>
+          <button type="button" id="library-filter-toggle" class="media-secondary" aria-controls="library-filters" aria-expanded="false">Filters: All</button>
           <div id="library-filters" class="library-filters" role="group" aria-label="Filter library by status"></div>
           <p id="library-notice" class="media-notice" role="status" hidden></p>
           <div id="library-list" class="media-list"></div>

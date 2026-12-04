@@ -92,6 +92,7 @@ async function panel(t, initialStatus = readyStatus(), options = {}) {
   await page.waitForFunction(() => document.getElementById("connection-title").textContent !== "Checking your connection");
   if (!await page.locator("#stack-health-panel").isVisible()) await page.getByRole("button", { name: /Download stack/ }).click();
   if (!await page.locator(".protection-details").evaluate((element) => element.open)) await page.getByText("VPN and connection details", { exact: true }).click();
+  await page.getByText("Connection checks", {exact: true}).click();
   return { page, fixture };
 }
 
@@ -156,7 +157,7 @@ test("a running process never overrides a missing tunnel or protection proof", a
   assert.equal(await page.locator("#public-ip").isVisible(), false);
   assert.equal(await page.locator("#vpn-state").innerText(), "Disconnected");
   assert.equal(await page.locator("#downloader-state").innerText(), "Running");
-  assert.equal(await page.locator("#connection-badge").innerText(), "Needs attention");
+  assert.equal(await page.locator("#protection-state").innerText(), "Needs attention");
 
   for (const check of ["kill_switch", "dns"]) {
     fixture.status = readyStatus();
@@ -336,6 +337,9 @@ test("mobile, dark mode, reduced motion, and keyboard controls remain usable", a
     await page.screenshot({ path: resolve(process.env.SCREENSHOT_DIR, "downloads-setup-desktop-light.png"), fullPage: true });
     fixture.status = readyStatus();
     await refresh(page);
+    await page.locator("#connection-title").filter({hasText: "Connected and protected"}).waitFor({state: "attached"});
+    if (!await page.locator("#stack-health-panel").isVisible()) await page.getByRole("button", {name: /Download stack/}).click();
+    if (!await page.locator(".protection-details").evaluate(el => el.open)) await page.getByText("VPN and connection details", {exact: true}).click();
     await heading(page, "Connected and protected");
     await page.screenshot({ path: resolve(process.env.SCREENSHOT_DIR, "downloads-ready-desktop-light.png"), fullPage: true });
   }
@@ -356,11 +360,11 @@ test("ingress follows Home Assistant theme changes independently of the system t
   const footerStatus = ingress.locator("#service-status");
   fixture.status = readyStatus();
   await refresh(ingress);
-  await footerStatus.filter({ hasText: "Download stack ready" }).waitFor();
-  const healthBadge = ingress.locator('#connection-panel[data-tone="success"] #connection-badge');
+  await ingress.locator('#connection-panel[data-tone="success"]').waitFor({state: "attached"});
+  assert.equal(await footerStatus.isVisible(), false);
+  const healthBadge = ingress.locator("#vpn-state");
   const ink = (locator) => locator.evaluate(element => getComputedStyle(element).color);
   const darkSuccess = await ink(healthBadge);
-  assert.equal(await ink(footerStatus), darkSuccess);
   await page.keyboard.press("Tab");
   await ingress.locator("#refresh").focus();
   assert.equal(await ingress.locator("#refresh").evaluate((element) => getComputedStyle(element).outlineColor), "rgb(127, 166, 238)");
@@ -378,7 +382,6 @@ test("ingress follows Home Assistant theme changes independently of the system t
   assert.equal(await root.evaluate((element) => getComputedStyle(element).backgroundColor), "rgb(245, 247, 250)");
   const lightSuccess = await ink(healthBadge);
   assert.notEqual(lightSuccess, darkSuccess);
-  assert.equal(await ink(footerStatus), lightSuccess);
   assert.equal(await ingress.locator("#refresh").evaluate((element) => getComputedStyle(element).outlineColor), "rgb(61, 110, 201)");
 });
 
