@@ -16,7 +16,7 @@ name = "ha-downloads"
 path = "src/bin/ha-downloads.rs"
 
 [dependencies]
-ha-app-ui = { git = "https://github.com/jessfraz/ha-app-kit", tag = "v0.1.20" }
+ha-app-ui = { git = "https://github.com/jessfraz/ha-app-kit", tag = "v0.1.21" }
 anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
 dropshot = "0.18"
@@ -37,8 +37,8 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "syn
 zeroize = "1"
 
 [build-dependencies]
-ha-app-ui = { git = "https://github.com/jessfraz/ha-app-kit", tag = "v0.1.20" }
+ha-app-ui = { git = "https://github.com/jessfraz/ha-app-kit", tag = "v0.1.21" }
 
 [dev-dependencies]
-ha-app-kit-ha = { git = "https://github.com/jessfraz/ha-app-kit", tag = "v0.1.20" }
+ha-app-kit-ha = { git = "https://github.com/jessfraz/ha-app-kit", tag = "v0.1.21" }
 tempfile = "3"
