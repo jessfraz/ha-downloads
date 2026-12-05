@@ -1,3 +1,9 @@
+# 0.7.9
+
+- Use the shared default palette, honor custom Home Assistant themes, and give
+  the first troubled library item a visible details link without changing its
+  position.
+
 # 0.7.8
 
 - Restore readable request buttons after a theme change. Hide empty-state text
