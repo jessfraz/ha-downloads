@@ -1222,24 +1222,34 @@ const guidance = healthDisclosures();
     },
   });
   const libraryCards = new Map();
-  function updateLibraryCard(key, media, status) {
+  function updateLibraryCard(key, media, status, lead) {
     let card = libraryCards.get(key);
     if (!card) {
       const row = node("article", "media-row kit-record-row kit-status-row");
       const copy = node("div", "media-row-copy kit-row-copy");
       const heading = linkedHeading("library", media.title, titleTarget(media), `library-${media.kind}-${idOf(media)}-details`);
+      const link = heading.querySelector("a");
+      const title = node("span", "", media.title);
+      const review = node("span", "library-review", "Review details");
+      if (link) {
+        title.id = `${link.id}-title`;
+        heading.setAttribute("aria-labelledby", title.id);
+        link.replaceChildren(title, " ", review);
+      } else heading.replaceChildren(title);
       const metadata = node("p");
       const badge = node("span", "kit-row-status kit-status-badge library-status");
       copy.append(heading, metadata);
       row.append(poster(media, "kit-row-media"), copy, badge);
-      card = {row, copy, heading, metadata, badge, artwork: media.poster};
+      card = {row, copy, title, review, metadata, badge, artwork: media.poster};
       libraryCards.set(key, card);
     }
     if (card.artwork !== media.poster) {
       card.row.firstElementChild.replaceWith(poster(media, "kit-row-media"));
       card.artwork = media.poster;
     }
-    (card.heading.firstElementChild ?? card.heading).textContent = media.title;
+    card.title.textContent = media.title;
+    card.review.hidden = !lead;
+    card.row.classList.toggle("kit-lead", lead);
     card.metadata.textContent = `${media.year || "Year unknown"} · ${media.kind === "movie" ? "Movie" : "TV show"}`;
     const progress = progressElement(media.acquisition, state.libraryStale.has(media.kind === "movie" ? "radarr" : "sonarr"));
     if (card.progress) card.progress.remove();
@@ -1247,7 +1257,7 @@ const guidance = healthDisclosures();
     if (progress) card.copy.append(progress);
     card.row.dataset.tone = libraryTones[status];
     card.badge.textContent = status === "partial" || status === "unverified" ? libraryLabels[status] : acquisitionLabel(media.acquisition);
-    return card;
+    return card.row;
   }
   function renderLibrary() {
     const counts = state.libraryCounts;
@@ -1273,11 +1283,9 @@ const guidance = healthDisclosures();
     let featuredAttention = false;
     let index = 0;
     for (const [key, {media, status}] of state.libraryRows) {
-      const {row, heading} = updateLibraryCard(key, media, status);
       const lead = !featuredAttention && status === "attention" &&
         !state.libraryStale.has(media.kind === "movie" ? "radarr" : "sonarr");
-      row.classList.toggle("kit-lead", lead);
-      heading.classList.toggle("kit-lead-title", lead);
+      const row = updateLibraryCard(key, media, status, lead);
       featuredAttention ||= lead;
       const current = list.children.item(index++);
       if (row !== current) list.insertBefore(row, current);
