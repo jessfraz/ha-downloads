@@ -1021,6 +1021,19 @@ function sampleLibrary() {
   ];
 }
 
+test("only the first current library attention item leads and filtering clears it", async (t) => {
+  const library = sampleLibrary();
+  const blocked = library.find(entry => entry.status === "attention");
+  library.push({media: {...blocked.media, tmdb_id: 99991, title: "Second blocked import"}, status: "attention"});
+  const { page } = await panel(t, { library, hash: "#/library" });
+  const leads = page.locator("#library-list .kit-lead");
+  await leads.getByRole("heading", {name: "Orbit House"}).waitFor();
+  assert.equal(await leads.count(), 1);
+  await page.locator('#library-filters [data-status-id="imported"]').click();
+  await page.getByRole("heading", {name: "The Glass Observatory"}).waitFor();
+  assert.equal(await leads.count(), 0);
+});
+
 test("library pagination preserves existing poster frames and focused rows on refresh", async (t) => {
   const library = sampleLibrary();
   const {page} = await panel(t, {hash: "#/library", library, libraryPageSize: 1});

@@ -87,14 +87,26 @@ const guidance = healthDisclosures();
       const parentRoot = window.parent.document.documentElement;
       const copyTheme = () => {
         const theme = window.parent.getComputedStyle(parentRoot);
-        for (const name of ["--primary-text-color", "--secondary-text-color", "--primary-background-color",
-          "--secondary-background-color", "--card-background-color", "--divider-color", "--primary-color"]) {
-          const value = theme.getPropertyValue(name).trim();
-          if (value) document.documentElement.style.setProperty(name, value);
-          else document.documentElement.style.removeProperty(name);
+        // Stock HA defines these CSS variables too. Only a named user theme
+        // or a selected primary color should override the shared app palette.
+        const hass = window.parent.document.querySelector("home-assistant")?.hass;
+        const themes = hass?.themes;
+        const custom = themes?.theme !== "default" && Object.hasOwn(themes?.themes ?? {}, themes?.theme);
+        for (const [source, target] of [
+          ["--primary-text-color", "--ink"], ["--secondary-text-color", "--muted"],
+          ["--primary-background-color", "--background"], ["--secondary-background-color", "--soft"],
+          ["--card-background-color", "--paper"], ["--divider-color", "--line"],
+          ["--primary-color", "--accent"],
+        ]) {
+          const useHost = custom || (source === "--primary-color" && hass?.selectedTheme?.primaryColor);
+          const value = useHost ? theme.getPropertyValue(source).trim() : "";
+          if (value) document.documentElement.style.setProperty(target, source === "--primary-color"
+            ? `light-dark(color-mix(in srgb, ${value} 70%, #000), ${value})` : value);
+          else document.documentElement.style.removeProperty(target);
         }
         // HA chooses a theme independently of the operating system theme.
-        const scheme = theme.colorScheme;
+        const scheme = typeof themes?.darkMode === "boolean"
+          ? (themes.darkMode ? "dark" : "light") : theme.colorScheme;
         if (scheme === "light" || scheme === "dark") document.documentElement.dataset.theme = scheme;
         else delete document.documentElement.dataset.theme;
       };
@@ -1235,7 +1247,7 @@ const guidance = healthDisclosures();
     if (progress) card.copy.append(progress);
     card.row.dataset.tone = libraryTones[status];
     card.badge.textContent = status === "partial" || status === "unverified" ? libraryLabels[status] : acquisitionLabel(media.acquisition);
-    return card.row;
+    return card;
   }
   function renderLibrary() {
     const counts = state.libraryCounts;
@@ -1257,9 +1269,16 @@ const guidance = healthDisclosures();
       card.row.remove();
       libraryCards.delete(key);
     }
+    // Only a current manager report can promote a title that needs attention.
+    let featuredAttention = false;
     let index = 0;
     for (const [key, {media, status}] of state.libraryRows) {
-      const row = updateLibraryCard(key, media, status);
+      const {row, heading} = updateLibraryCard(key, media, status);
+      const lead = !featuredAttention && status === "attention" &&
+        !state.libraryStale.has(media.kind === "movie" ? "radarr" : "sonarr");
+      row.classList.toggle("kit-lead", lead);
+      heading.classList.toggle("kit-lead-title", lead);
+      featuredAttention ||= lead;
       const current = list.children.item(index++);
       if (row !== current) list.insertBefore(row, current);
     }
@@ -1357,8 +1376,8 @@ const guidance = healthDisclosures();
     });
     const unresolved = [];
     if (state.pending && !state.pending.id) {
-      const pending = state.pending, row = node("article", "media-row"), copy = node("div", "media-row-copy");
-      copy.append(node("h3", "", pending.title || "Unverified media request"), node("p", "", pending.retiredFormat ? "An earlier app version submitted this request. Only its receipt can be checked here; no replacement will be created." : "The original submission may still be running. No new request will be created automatically."));
+      const pending = state.pending, row = node("article", "media-row kit-lead"), copy = node("div", "media-row-copy");
+      copy.append(node("h3", "kit-lead-title", pending.title || "Unverified media request"), node("p", "", pending.retiredFormat ? "An earlier app version submitted this request. Only its receipt can be checked here; no replacement will be created." : "The original submission may still be running. No new request will be created automatically."));
       const check = button("Check request status", "media-link", recoverPending); check.id = "activity-check-request"; copy.append(check);
       if (pending.allowRetry) copy.append(retryOriginalButton("activity-retry-request"));
       row.append(copy, node("span", "media-row-state", "Outcome unverified")); unresolved.push(row);

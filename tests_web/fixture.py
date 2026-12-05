@@ -74,12 +74,16 @@ class FixtureHandler(BaseHTTPRequestHandler):
         elif not path.startswith(INGRESS):
             self.send_error(404)
             return
-        elif relative == "theme-host/":
+        elif relative in {"theme-host/", "stock-theme-host/"}:
+            theme = b"default" if relative == "stock-theme-host/" else b"fixture"
             content = (
                 b"<!doctype html><html lang='en' style='color-scheme:dark;"
                 b"--primary-background-color:#121b24;--card-background-color:#1a2632;"
                 b"--primary-text-color:#edf4fa;--primary-color:#79cdeb'>"
-                b"<title>Theme fixture</title><iframe title='Downloads ingress' "
+                b"<title>Theme fixture</title><link rel='stylesheet' href='../app-kit.css'>"
+                b"<home-assistant></home-assistant><script>document.querySelector('home-assistant').hass="
+                b"{themes:{theme:'" + theme + b"',themes:{fixture:{}}}};</script>"
+                b"<iframe title='Downloads ingress' "
                 b"src='../' style='width:100%;height:900px;border:0'></iframe></html>"
             )
             content_type = "text/html; charset=utf-8"

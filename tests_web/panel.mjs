@@ -346,6 +346,27 @@ test("mobile, dark mode, reduced motion, and keyboard controls remain usable", a
   assert.deepEqual(fixture.errors, []);
 });
 
+test("stock ingress keeps the app palette in the host's selected light or dark mode", async (t) => {
+  const { page } = await panel(t, setupStatus(), { colorScheme: "light" });
+  await page.goto(`${base}stock-theme-host/`);
+  const root = page.frameLocator("iframe[title='Downloads ingress']").locator("html");
+  for (const scheme of ["dark", "light"]) {
+    await page.evaluate(value => {
+      document.querySelector("home-assistant").hass.themes.darkMode = value === "dark";
+      document.documentElement.style.colorScheme = "light dark";
+      document.documentElement.classList.toggle("dark-ui", value === "dark");
+    }, scheme);
+    await root.locator("body").waitFor();
+    await page.waitForFunction(value => document.querySelector("iframe").contentDocument.documentElement.dataset.theme === value, scheme);
+    const reference = await page.locator("home-assistant").evaluate((element, mode) => {
+      element.style.colorScheme = mode;
+      element.style.backgroundColor = "var(--background)";
+      return getComputedStyle(element).backgroundColor;
+    }, scheme);
+    assert.equal(await root.evaluate(element => getComputedStyle(element).backgroundColor), reference);
+  }
+});
+
 test("ingress follows Home Assistant theme changes independently of the system theme", async (t) => {
   const { page, fixture } = await panel(t, setupStatus(), { colorScheme: "light" });
   await page.goto(`${base}theme-host/`);
@@ -367,7 +388,9 @@ test("ingress follows Home Assistant theme changes independently of the system t
   const darkSuccess = await ink(healthBadge);
   await page.keyboard.press("Tab");
   await ingress.locator("#refresh").focus();
-  assert.equal(await ingress.locator("#refresh").evaluate((element) => getComputedStyle(element).outlineColor), "rgb(127, 166, 238)");
+  const focusRing = () => ingress.locator("#refresh").evaluate(element => [getComputedStyle(element).outlineStyle, getComputedStyle(element).outlineColor]);
+  const [darkStyle, darkFocus] = await focusRing();
+  assert.equal(darkStyle, "solid");
   await page.evaluate(() => {
     document.documentElement.style.colorScheme = "light";
     document.documentElement.style.setProperty("--primary-background-color", "#f5f7fa");
@@ -382,7 +405,9 @@ test("ingress follows Home Assistant theme changes independently of the system t
   assert.equal(await root.evaluate((element) => getComputedStyle(element).backgroundColor), "rgb(245, 247, 250)");
   const lightSuccess = await ink(healthBadge);
   assert.notEqual(lightSuccess, darkSuccess);
-  assert.equal(await ingress.locator("#refresh").evaluate((element) => getComputedStyle(element).outlineColor), "rgb(61, 110, 201)");
+  const [lightStyle, lightFocus] = await focusRing();
+  assert.equal(lightStyle, "solid");
+  assert.notEqual(lightFocus, darkFocus);
 });
 
 
