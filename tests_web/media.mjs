@@ -75,7 +75,7 @@ async function panel(t, options = {}) {
       const filtered = entries.filter(entry => !filter || entry.status === filter);
       const offset = Number(url.searchParams.get("page_token") || 0);
       const end = offset + (options.libraryPageSize ?? filtered.length);
-      value = {...pageOf(filtered.slice(offset, end)), counts, next_page: end < filtered.length ? String(end) : null};
+      value = {...pageOf(filtered.slice(offset, end), options.libraryCoverage), counts, next_page: end < filtered.length ? String(end) : null};
     }
     else if (path === "movies") value = pageOf([movie()]);
     else if (path === "series") value = pageOf([series()]);
@@ -1020,6 +1020,43 @@ function sampleLibrary() {
     ].map(([title, status, acquisition], index) => ({ media: { ...present, tmdb_id: 200 + index, title, acquisition }, status })),
   ];
 }
+
+test("only the first current library attention item leads and filtering clears it", async (t) => {
+  const library = sampleLibrary();
+  const blocked = library.find(entry => entry.status === "attention");
+  library.push({media: {...blocked.media, tmdb_id: 99991, title: "Second blocked import"}, status: "attention"});
+  const libraryCoverage = coverage();
+  const { page } = await panel(t, { library, libraryCoverage, hash: "#/library" });
+  const rows = page.locator("#library-list article");
+  const lead = rows.filter({has: page.getByRole("link", {name: "Orbit House Review details"})});
+  const action = lead.getByRole("link");
+  await action.waitFor();
+  assert.equal(await rows.getByRole("link", {name: /Review details/}).count(), 1);
+  assert.equal(await rows.count(), library.length);
+  for (const [index, entry] of library.entries())
+    await rows.nth(index).getByRole("heading", {name: entry.media.title, exact: true}).waitFor();
+  const titleSize = row => row.getByRole("heading").evaluate(heading => getComputedStyle(heading).fontSize);
+  assert.equal(await titleSize(lead), await titleSize(rows.first()));
+  assert.equal(await lead.locator("a, button").count(), 1);
+  await lead.click({position: {x: 10, y: 10}});
+  await page.getByRole("dialog").waitFor();
+  await page.keyboard.press("Escape");
+  const destination = new URL(await action.getAttribute("href"), page.url());
+  await action.focus(); await page.keyboard.press("Enter");
+  await page.getByRole("dialog").waitFor();
+  assert.equal(new URL(page.url()).hash, destination.hash);
+  await page.keyboard.press("Escape");
+  assert.equal(await action.evaluate(link => link === document.activeElement), true);
+  await page.locator('#library-filters [data-status-id="imported"]').click();
+  await page.getByRole("heading", {name: "The Glass Observatory"}).waitFor();
+  assert.equal(await page.locator("#library-list .kit-lead").count(), 0);
+  libraryCoverage.find(item => item.source === "radarr").state = "unavailable";
+  await page.locator('#library-filters [data-status-id=""]').click();
+  const staleTitle = rows.getByRole("link", {name: "Orbit House", exact: true});
+  await staleTitle.waitFor();
+  assert.equal(await page.locator("#library-list .kit-lead").count(), 0);
+  assert.equal(await page.locator("#library-list").getByRole("link", {name: /Review details/}).count(), 0);
+});
 
 test("library pagination preserves existing poster frames and focused rows on refresh", async (t) => {
   const library = sampleLibrary();
