@@ -309,16 +309,16 @@ wheels = [
 
 [[package]]
 name = "guessit"
-version = "4.5.4"
+version = "4.5.5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "babelfish" },
     { name = "python-dateutil" },
     { name = "rebulk" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/dc/56/695c6636debcc79bdac890e1e7120a48043a1ca825b6dc39adefa50a48f9/guessit-4.5.4.tar.gz", hash = "sha256:a1a892d0a08b5bfb6211c1c99019d1e1c9568eab19d95b6e7c93ff526d5b2739", size = 492613, upload-time = "2026-11-19T22:55:54.253Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ae/50/f230a6a6f7e384bbfcff4223f3104f8a1ff2eeba7b3b467f1576709800d0/guessit-4.5.5.tar.gz", hash = "sha256:fe1d6a3881d1b5f4bc3b451257fcc7b405fa5af94785f7696b544e360c79368b", size = 494900, upload-time = "2026-11-22T21:00:09.552Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/62/c7/bf7484622e992624c7c72859732d6990547dc0c0b7e60908145747adaa3c/guessit-4.5.4-py3-none-any.whl", hash = "sha256:739e15b4858f6b45c7de1593f4d4fb73b93e4ab9f0a88975393880405a9e9c37", size = 344669, upload-time = "2026-11-19T22:55:53.207Z" },
+    { url = "https://files.pythonhosted.org/packages/c9/da/fb9182b39c97f1b189a948db5b5f4ca42a41b75703fe5195e5a15821eaf6/guessit-4.5.5-py3-none-any.whl", hash = "sha256:1c80601032ff471bc1b57ae17a8a8de03e1deff5f7e7d8de41fc8f45a5e93cd3", size = 346410, upload-time = "2026-11-22T21:00:07.853Z" },
 ]
 
 [[package]]
@@ -393,9 +393,9 @@ requires-dist = [
     { name = "cryptography", specifier = ">=3.0" },
     { name = "ct3", specifier = "==3.4.0.post5" },
     { name = "feedparser", specifier = "==6.0.14" },
-    { name = "guessit", specifier = "==4.5.4" },
+    { name = "guessit", specifier = "==4.5.5" },
     { name = "hachoir", specifier = "==3.4.0" },
-    { name = "idna", specifier = "==3.20" },
+    { name = "idna", specifier = "==3.21" },
     { name = "jaraco-classes", specifier = "==3.4.0" },
     { name = "jaraco-collections", specifier = "==5.2.1" },
     { name = "jaraco-context", specifier = "==6.1.2" },
@@ -445,11 +445,11 @@ wheels = [
 
 [[package]]
 name = "idna"
-version = "3.20"
+version = "3.21"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/f5/08/8eea9d4b8302028f3abb2c0813953f7aec26d33b7a8960ed760e65ff29fa/idna-3.20.tar.gz", hash = "sha256:a7db850025b95ded1eae8a46181a1a6c56c92c96f0e2b005d9ff8dc0210cab44", size = 216463, upload-time = "2026-09-17T14:11:04.752Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/7b/f2/49de8a3ad60ecb57466235a74f9446cf644604ae187b9d8bde736ba95a62/idna-3.21.tar.gz", hash = "sha256:13c8b14853c5c336eaab526f3390817e9c8fcd8fa175abdd1a7480a5c94f99cb", size = 225738, upload-time = "2026-12-04T01:41:56.416Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/58/a2/bb081bab032533a855d44de1d56f8e8426114ff1ba5d1f07a438a0a654f8/idna-3.20-py3-none-any.whl", hash = "sha256:ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c", size = 69583, upload-time = "2026-09-17T14:11:03.168Z" },
+    { url = "https://files.pythonhosted.org/packages/1a/b2/3b613e8a32f9de30d202ae40031f4946248eb716797a3ecb4fc9d9610ef5/idna-3.21-py3-none-any.whl", hash = "sha256:387ab0bbea1ee7a196ea5b24eb007bad0242cc3127fe96713939942bc9e720d7", size = 69750, upload-time = "2026-12-04T01:41:55.252Z" },
 ]
 
 [[package]]
