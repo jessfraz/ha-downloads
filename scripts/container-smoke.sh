@@ -36,7 +36,11 @@ docker run --rm --network none --cap-drop ALL --entrypoint /bin/sh "$image" -ec 
     PYTHONPATH=/opt python -c "import sabnzbd.decoder, cherrypy, cryptography; import ssl; assert ssl.OPENSSL_VERSION; assert sabnzbd.decoder.SABCTOOLS_ENABLED, \"SAB native decoder is unavailable\""
 '
 docker run --rm --network none --cap-drop ALL "$image" --version
-docker run --rm --interactive --network none --cap-drop ALL --entrypoint python "$image" - <<'PY'
+docker run --rm --interactive --network none --cap-drop ALL --env PYTHONPATH=/opt \
+    --entrypoint python "$image" - <<'PY'
+from importlib.util import find_spec
+import json
+
 import certifi
 import jwt
 from oauthlib.oauth2 import WebApplicationClient
@@ -44,6 +48,13 @@ from requests_oauthlib import OAuth2Session
 import secrets
 import ssl
 import urllib3
+
+from sabnzbd import api
+
+assert find_spec("orjson") is None, "Image ships vulnerable optional orjson"
+assert api.json.__name__ == "ujson", "SABnzbd did not select the packaged JSON fallback"
+queue = {"slots": [{"filename": "caf\u00e9.nzb", "size": 42}]}
+assert json.loads(api.report(keyword="queue", data=queue)) == {"queue": queue}
 
 ssl.create_default_context(cafile=certifi.where())
 pool = urllib3.PoolManager(cert_reqs="CERT_REQUIRED", ca_certs=certifi.where())
