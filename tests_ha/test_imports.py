@@ -326,3 +326,114 @@ async def test_unavailable_cached_source_does_not_block_another_managers_new_imp
     await hass.async_block_till_done()
     assert len(notices) == 2
     assert {event.data["import_id"] for event in events} == {"radarr:52", "sonarr:51"}
+
+
+def quality(name: str, resolution: int) -> dict[str, object]:
+    return {
+        "name": name,
+        "resolution": resolution,
+        "modifier": None,
+        "source": None,
+        "revision": None,
+    }
+
+
+async def test_upgrade_replaces_only_same_movie_and_reports_english_changes(
+    hass: HomeAssistant,
+    entry: DownloadsConfigEntry,
+    backend: Backend,
+    observer: ImportNotifications,
+    notices: list[dict[str, persistent_notification.Notification]],
+) -> None:
+    events = async_capture_events(hass, "downloads_media_imported")
+    first = imported("radarr", 9)
+    first["quality"] = quality("Web-1080p", 1080)
+    backend.responses[("GET", "/api/v1/imports")] = (200, page([first]))
+    await observer.async_refresh()
+    initial = next(iter(notices[-1].values()))
+    assert "New import" in initial["title"]
+    assert "Web-1080p" in initial["message"]
+    other = dict(first, id="radarr:8", media={"kind": "movie", "tmdb_id": 19})
+    upgrade = dict(first, id="radarr:10", quality=quality("BluRay-2160p", 2160))
+    when = first["observed_at_unix_ms"]
+    upgrade["plex"] = {"state": "verified", "observed_at_unix_ms": when}
+    upgrade["subtitles"] = {"state": "verified", "languages": ["fra"], "observed_at_unix_ms": when}
+    backend.responses[("GET", "/api/v1/imports")] = (200, page([upgrade, other, first]))
+    await observer.async_refresh()
+    prefix = f"downloads_{entry.entry_id}_radarr_"
+    assert [next(iter(change)) for change in notices] == [
+        prefix + "9",
+        prefix + "9",
+        prefix + "10",
+        prefix + "8",
+    ]
+    notice = notices[2][prefix + "10"]
+    assert "Resolution upgrade" in notice["title"]
+    assert "Web-1080p → BluRay-2160p" in notice["message"]
+    assert "English not verified" in notice["message"]
+    upgrade["subtitles"] = {
+        "state": "verified",
+        "languages": ["eng", "fra"],
+        "observed_at_unix_ms": when,
+    }
+    await observer.async_refresh()
+    await hass.async_block_till_done()
+    notice = notices[-1][prefix + "10"]
+    assert "not another download" in notice["message"]
+    assert "English subtitles verified" in notice["message"]
+    assert len(events) == 3
+    count = len(notices)
+    replacement = ImportNotifications(hass, entry, observer.client)
+    await replacement.async_refresh()
+    assert len(notices) == count
+    await replacement.async_shutdown()
+
+
+async def test_episode_batch_preserves_events_but_only_notifies_latest_version(
+    hass: HomeAssistant,
+    backend: Backend,
+    observer: ImportNotifications,
+    notices: list[dict[str, persistent_notification.Notification]],
+) -> None:
+    events = async_capture_events(hass, "downloads_media_imported")
+    first = imported("sonarr", 101)
+    first["episode"] = {"season": 2, "number": 1}
+    first["quality"] = quality("Web-2160p", 2160)
+    second = dict(first, id="sonarr:102", episode={"season": 2, "number": 2})
+    better = dict(first, id="sonarr:103", quality=quality("BluRay-2160p", 2160))
+    backend.responses[("GET", "/api/v1/imports")] = (200, page([better, second, first]))
+    await observer.async_refresh()
+    await hass.async_block_till_done()
+    assert len(events) == 3
+    assert len(notices) == 2
+    messages = [next(iter(change.values())) for change in notices]
+    assert any("Quality change" in n["title"] and "S02E01" in n["title"] for n in messages)
+    assert any("New import" in n["title"] and "S02E02" in n["title"] for n in messages)
+
+
+async def test_previous_release_proof_migrates_silently_and_unnumbered_imports_stay_distinct(
+    hass: HomeAssistant,
+    entry: DownloadsConfigEntry,
+    backend: Backend,
+    observer: ImportNotifications,
+    notices: list[dict[str, persistent_notification.Notification]],
+) -> None:
+    first = imported("sonarr", 51)
+    await observer.store.async_save(
+        {
+            "baseline": 1,
+            "seen": {"sonarr": [[51, 51]]},
+            "ready": {},
+            "notified": {"sonarr:51": "False:unknown"},
+        }
+    )
+    replacement = ImportNotifications(hass, entry, observer.client)
+    backend.responses[("GET", "/api/v1/imports")] = (200, page([first]))
+    await replacement.async_refresh()
+    assert replacement.last_update_success
+    assert not notices
+    more = [imported("sonarr", 52), imported("sonarr", 53)]
+    backend.responses[("GET", "/api/v1/imports")] = (200, page([*more, first]))
+    await replacement.async_refresh()
+    assert len(notices) == 2
+    await replacement.async_shutdown()

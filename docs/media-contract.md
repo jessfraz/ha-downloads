@@ -214,6 +214,21 @@ settings controls; Assist resolves canonical IDs, preserves native choices,
 and reports actual status. No tool edits profiles, forces releases, or controls
 VPN/power/access.
 
+## Automatic Plex folder scans
+
+When Plex is configured, a background worker observes successful native
+imports every 30 seconds. It records its first start as a quiet baseline and
+persists accepted import IDs separately from the request journal. A restart
+does not replay completed work. Unavailable manager snapshots, failed transfers,
+verification updates and reads of Activity do not request scans.
+
+The worker groups new imports and upgrades by manager and containing folder.
+It only refreshes a folder inside the native title path and strictly under
+one matching Plex movie or show section. Missing, ambiguous or unsafe paths
+never fall back to a library-wide scan. Unaccepted requests can be retried
+while still in the native history window. A crash before checkpointing may
+repeat a folder refresh. A scan response is not playback or subtitle evidence.
+
 ## Home Assistant completion notifications
 
 The companion observes native imports independently of health polling and
@@ -221,6 +236,11 @@ request receipts. Its first enablement establishes a quiet baseline; existing
 history remains visible in Activity without flooding Notifications. New
 imports create a native persistent notification. Plex and subtitle evidence
 update that same notification ID instead of creating a second notice.
+The latest version replaces earlier notices for the same movie or numbered
+episode. Where prior history is available, the notice compares quality and
+distinguishes a resolution increase from a different release. It reports
+English subtitle confirmation separately from the presence of any subtitles.
+Updates to verification are not additional imports.
 
 Native import IDs, compact delivery ledgers and separate ready-event state
 survive reload/restart. Out-of-order imports remain eligible. Store writes are
