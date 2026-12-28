@@ -52,6 +52,7 @@ struct NativeState {
     queries: Vec<(String, String)>,
     plex_status: u16,
     plex_requires_key: bool,
+    plex_native_guids_only: bool,
     plex_metadata: Vec<PlexFixtureMetadata>,
     deletion: Option<DeletionFixture>,
     import_on_monitor: bool,
@@ -361,6 +362,9 @@ async fn handle_native(mut stream: TcpStream, state: Arc<Mutex<NativeState>>) {
         ("POST", "/library/sections/10/refresh") if guard.deletion.is_some() => {
             guard.deletion.as_mut().unwrap().plex_refreshed = true;
             Vec::new()
+        }
+        ("GET", "/library/all") if guard.plex_native_guids_only && target.contains("guid=") => {
+            br#"{"MediaContainer":{"size":0,"totalSize":0}}"#.to_vec()
         }
         ("GET", "/library/all") => serde_json::to_vec(&PlexFixtureEnvelope {
             container: PlexFixtureContainer {
@@ -2945,6 +2949,14 @@ async fn exact_imported_movie_and_episode_file_proof_verifies_plex_and_subtitles
                 || path == "/library/sections"
                 || path == "/library/all"
                 || path == "/library/metadata/42")));
+        assert_eq!(
+            native
+                .calls
+                .iter()
+                .filter(|(_, path)| path == "/library/all")
+                .count(),
+            1
+        );
         let query = native
             .queries
             .iter()
@@ -2966,9 +2978,69 @@ async fn exact_imported_movie_and_episode_file_proof_verifies_plex_and_subtitles
     }
 }
 #[tokio::test]
+async fn plex_native_guid_filter_can_miss_external_ids_without_losing_exact_file_proof() {
+    for series in [false, true] {
+        let harness = Harness::with_plex(true).await;
+        {
+            let mut native = harness.native.state.lock().await;
+            if series {
+                native.series_imports = vec![native_import(true)];
+            } else {
+                let mut movie = native_import(false);
+                movie.movie.as_mut().unwrap().title = "Example: A & B".into();
+                native.movie_imports = vec![movie];
+            }
+            native.plex_status = 200;
+            native.plex_requires_key = true;
+            native.plex_native_guids_only = true;
+            native.plex_metadata = vec![plex_import(series)];
+        }
+        let page = imports_page(&harness, "").await;
+        assert!(matches!(
+            page.items[0].plex,
+            PlexImportStatus::Verified { .. }
+        ));
+        assert!(
+            matches!(&page.items[0].subtitles, SubtitleImportStatus::Verified { languages, .. }
+            if languages == &["eng"])
+        );
+        let native = harness.native.state.lock().await;
+        let searches = native
+            .queries
+            .iter()
+            .filter(|(path, _)| path == "/library/all")
+            .map(|(_, query)| {
+                reqwest::Url::parse(&format!("http://example.invalid?{query}"))
+                    .unwrap()
+                    .query_pairs()
+                    .into_owned()
+                    .collect::<std::collections::BTreeMap<_, _>>()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(searches.len(), 2);
+        assert!(searches[0].contains_key("guid"));
+        let fallback = &searches[1];
+        assert!(!fallback.contains_key("guid"));
+        assert_eq!(fallback["includeGuids"], "1");
+        if series {
+            assert_eq!(fallback["type"], "4");
+            assert_eq!(fallback["show.title"], "Example series");
+            assert_eq!(fallback["season.index"], "2");
+            assert_eq!(fallback["episode.index"], "3");
+        } else {
+            assert_eq!(fallback["type"], "1");
+            assert_eq!(fallback["title"], "Example: A & B");
+        }
+        assert!(native.calls.iter().all(|(method, _)| method == "GET"));
+        drop(native);
+        harness.close().await;
+    }
+}
+#[tokio::test]
 async fn completed_history_never_infers_current_plex_or_subtitle_readiness_from_a_title_match() {
     enum Case {
         WrongGuid,
+        WrongEpisode,
         WrongPath,
         WrongSize,
         Older,
@@ -2983,6 +3055,7 @@ async fn completed_history_never_infers_current_plex_or_subtitle_readiness_from_
     }
     for case in [
         Case::WrongGuid,
+        Case::WrongEpisode,
         Case::WrongPath,
         Case::WrongSize,
         Case::Older,
@@ -2995,7 +3068,7 @@ async fn completed_history_never_infers_current_plex_or_subtitle_readiness_from_
         Case::NoEpisodeGuid,
         Case::NoFile,
     ] {
-        let series = matches!(case, Case::NoEpisodeGuid);
+        let series = matches!(case, Case::NoEpisodeGuid | Case::WrongEpisode);
         let harness = Harness::with_plex(!matches!(case, Case::Authentication)).await;
         {
             let mut native = harness.native.state.lock().await;
@@ -3003,8 +3076,10 @@ async fn completed_history_never_infers_current_plex_or_subtitle_readiness_from_
             let mut plex = plex_import(series);
             native.plex_status = 200;
             native.plex_requires_key = true;
+            native.plex_native_guids_only = true;
             match case {
                 Case::WrongGuid => plex.guids[0].id = "tmdb://999".into(),
+                Case::WrongEpisode => plex.index = Some(4),
                 Case::WrongPath => plex.media[0].parts[0].file = "/media/older-edition.mkv".into(),
                 Case::WrongSize => plex.media[0].parts[0].size = 1,
                 Case::Older => plex.updated_at = 1,
