@@ -52,6 +52,7 @@ struct NativeState {
     queries: Vec<(String, String)>,
     plex_status: u16,
     plex_requires_key: bool,
+    import_sections: bool,
     plex_native_guids_only: bool,
     plex_metadata: Vec<PlexFixtureMetadata>,
     deletion: Option<DeletionFixture>,
@@ -348,6 +349,11 @@ async fn handle_native(mut stream: TcpStream, state: Arc<Mutex<NativeState>>) {
             })
             .unwrap()
         }
+        ("GET", "/library/sections") if guard.import_sections => serde_json::to_vec(&serde_json::json!({"MediaContainer":{"Directory":[
+            {"key":"10","type":"movie","Location":[{"path":"/media/movies"}]},
+            {"key":"11","type":"show","Location":[{"path":"/media/series"}]}
+        ]}})).unwrap(),
+        ("GET", "/library/sections/10/refresh" | "/library/sections/11/refresh") if guard.import_sections => Vec::new(),
         ("GET", "/library/sections") => match &guard.deletion {
             Some(deletion) => serde_json::to_vec(&serde_json::json!({"MediaContainer": {
                 "Directory": [{"key": "10", "type": deletion.kind, "Location": [{"path": deletion.root}]}]
@@ -3883,4 +3889,101 @@ async fn title_deletion_can_review_an_absent_folder_and_recover_from_a_rejection
     );
     assert!(!absent.exists());
     fixture.close().await;
+}
+
+#[tokio::test]
+async fn worker_scans_only_fresh_import_folders_and_coalesces_episodes_across_restarts() {
+    let mut h = Harness::with_plex(true).await;
+    let now = crate::media::requests::utc_timestamp(crate::monitor::unix_ms() + 2000).unwrap();
+    let mut movie = native_import(false);
+    movie.date = now.clone();
+    movie.data.imported_path = Some("/media/movies/Primer/Primer.mkv".into());
+    let mut episode = native_import(true);
+    episode.date = now.clone();
+    episode.series.as_mut().unwrap().path = "/media/series/Example".into();
+    episode.data.imported_path = Some("/media/series/Example/Season 02/03.mkv".into());
+    let mut next = episode.clone();
+    next.id += 1;
+    next.data.imported_path = Some("/media/series/Example/Season 02/04.mkv".into());
+    let mut old = movie.clone();
+    old.id -= 1;
+    old.date = "2020-01-01T00:00:00Z".into();
+    old.movie.as_mut().unwrap().path = "/media/movies/Old".into();
+    old.data.imported_path = Some("/media/movies/Old/File.mkv".into());
+    let mut unsafe_path = movie.clone();
+    unsafe_path.id += 4;
+    unsafe_path.data.imported_path = Some("/media/movies/Primer/../Other/File.mkv".into());
+    let mut wrong = movie.clone();
+    wrong.id += 5;
+    wrong.movie.as_mut().unwrap().path = "/media/series/Example".into();
+    wrong.data.imported_path = Some("/media/series/Example/Movie.mkv".into());
+    {
+        let mut state = h.native.state.lock().await;
+        state.plex_status = 200;
+        state.plex_requires_key = true;
+        state.movie_imports = vec![movie.clone(), old, unsafe_path, wrong];
+        state.series_imports = vec![episode, next];
+        state.import_sections = true;
+    }
+    h.start_worker();
+    async fn wait_for(h: &Harness, count: usize) {
+        tokio::time::timeout(Duration::from_secs(4), async {
+            loop {
+                if h.native
+                    .state
+                    .lock()
+                    .await
+                    .queries
+                    .iter()
+                    .filter(|(p, _)| p.ends_with("/refresh"))
+                    .count()
+                    >= count
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("expected a targeted import scan");
+    }
+    wait_for(&h, 2).await;
+    h.stop_worker().await;
+    movie.id += 10;
+    movie.data.imported_path = Some("/media/movies/Primer/Upgrade.mkv".into());
+    h.native.state.lock().await.movie_imports.push(movie);
+    h.restart().await;
+    wait_for(&h, 3).await;
+    h.stop_worker().await;
+    let state = h.native.state.lock().await;
+    let mut scans: Vec<_> = state
+        .queries
+        .iter()
+        .filter(|(p, _)| p.ends_with("/refresh"))
+        .map(|(p, q)| {
+            let url = reqwest::Url::parse(&format!("http://example.invalid?{q}")).unwrap();
+            let (_, folder) = url.query_pairs().find(|(k, _)| k == "path").unwrap();
+            (p.as_str(), folder.into_owned())
+        })
+        .collect();
+    scans.sort();
+    assert_eq!(
+        scans,
+        vec![
+            (
+                "/library/sections/10/refresh",
+                "/media/movies/Primer".to_owned()
+            ),
+            (
+                "/library/sections/10/refresh",
+                "/media/movies/Primer".to_owned()
+            ),
+            (
+                "/library/sections/11/refresh",
+                "/media/series/Example/Season 02".to_owned()
+            ),
+        ]
+    );
+    drop(state);
+    h.close().await;
 }

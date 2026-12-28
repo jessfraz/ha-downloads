@@ -121,6 +121,7 @@ impl MediaService {
     pub async fn run(self: Arc<Self>, shutdown: watch::Receiver<bool>) {
         tokio::join!(
             self.health_loop(shutdown.clone()),
+            self.scan_loop(shutdown.clone()),
             self.request_loop(shutdown)
         );
     }

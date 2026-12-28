@@ -385,43 +385,9 @@ impl Store {
                 .await
                 .map_err(|_| ApiErrorCode::UpstreamUnavailable)?;
         }
-        let path = directory.join("journal.json");
-        let (state, migrated) = match tokio::fs::symlink_metadata(&path).await {
-            Ok(meta) => {
-                if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > LIMIT as u64 {
-                    return Err(ApiErrorCode::InvalidArguments);
-                }
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::MetadataExt;
-                    // SAFETY: geteuid has no parameters and cannot fail.
-                    if meta.nlink() != 1
-                        || meta.uid() != unsafe { libc::geteuid() }
-                        || meta.mode() & 0o077 != 0
-                    {
-                        return Err(ApiErrorCode::PermissionDenied);
-                    }
-                }
-                let mut options = tokio::fs::OpenOptions::new();
-                options.read(true);
-                #[cfg(unix)]
-                options.custom_flags(libc::O_NOFOLLOW);
-                let file = options
-                    .open(&path)
-                    .await
-                    .map_err(|_| ApiErrorCode::UpstreamUnavailable)?;
-                let mut bytes = Vec::new();
-                file.take((LIMIT + 1) as u64)
-                    .read_to_end(&mut bytes)
-                    .await
-                    .map_err(|_| ApiErrorCode::UpstreamUnavailable)?;
-                if bytes.len() > LIMIT {
-                    return Err(ApiErrorCode::InvalidArguments);
-                }
-                decode(&bytes)?
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (DurableState::default(), false),
-            Err(_) => return Err(ApiErrorCode::UpstreamUnavailable),
+        let (state, migrated) = match read_private(&directory.join("journal.json")).await? {
+            Some(bytes) => decode(&bytes)?,
+            None => (DurableState::default(), false),
         };
         if state.schema_version != 2 || state.requests.len() > 5000 {
             return Err(ApiErrorCode::InvalidArguments);
@@ -434,12 +400,19 @@ impl Store {
             // Commit migration before exposing a worker or request handler.
             // Original actor/key/fingerprint bindings and in-flight plans remain
             // authoritative; removing an input field never authorizes a replay.
-            persist(&directory, &bytes).await?;
+            persist(&directory, "journal", &bytes).await?;
         }
         Ok(Self {
             directory,
             state: RwLock::new(Arc::new(state)),
         })
+    }
+    // Keep the optional scan checkpoint out of the versioned request journal.
+    pub(super) async fn scan_checkpoint(&self) -> Result<Option<Vec<u8>>, ApiErrorCode> {
+        read_private(&self.directory.join("plex-scans.json")).await
+    }
+    pub(super) async fn save_scans(&self, bytes: &[u8]) -> Result<(), ApiErrorCode> {
+        persist(&self.directory, "plex-scans", bytes).await
     }
     pub(crate) async fn native_defaults(&self) -> NativeDefaults {
         self.state.read().await.defaults.clone()
@@ -474,7 +447,7 @@ impl Store {
         if bytes.len() > LIMIT {
             return Err(ApiErrorCode::InvalidArguments);
         }
-        persist(&self.directory, &bytes).await?;
+        persist(&self.directory, "journal", &bytes).await?;
         *guard = Arc::new(next);
         Ok(result)
     }
@@ -491,8 +464,47 @@ impl Store {
         .await
     }
 }
-async fn persist(directory: &Path, bytes: &[u8]) -> Result<(), ApiErrorCode> {
-    let temporary = directory.join(".journal.tmp");
+async fn read_private(path: &Path) -> Result<Option<Vec<u8>>, ApiErrorCode> {
+    match tokio::fs::symlink_metadata(path).await {
+        Ok(meta) => {
+            if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > LIMIT as u64 {
+                return Err(ApiErrorCode::InvalidArguments);
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                // SAFETY: geteuid has no parameters and cannot fail.
+                if meta.nlink() != 1
+                    || meta.uid() != unsafe { libc::geteuid() }
+                    || meta.mode() & 0o077 != 0
+                {
+                    return Err(ApiErrorCode::PermissionDenied);
+                }
+            }
+            let mut options = tokio::fs::OpenOptions::new();
+            options.read(true);
+            #[cfg(unix)]
+            options.custom_flags(libc::O_NOFOLLOW);
+            let file = options
+                .open(path)
+                .await
+                .map_err(|_| ApiErrorCode::UpstreamUnavailable)?;
+            let mut bytes = Vec::new();
+            file.take((LIMIT + 1) as u64)
+                .read_to_end(&mut bytes)
+                .await
+                .map_err(|_| ApiErrorCode::UpstreamUnavailable)?;
+            if bytes.len() > LIMIT {
+                return Err(ApiErrorCode::InvalidArguments);
+            }
+            Ok(Some(bytes))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(ApiErrorCode::UpstreamUnavailable),
+    }
+}
+async fn persist(directory: &Path, stem: &str, bytes: &[u8]) -> Result<(), ApiErrorCode> {
+    let temporary = directory.join(format!(".{stem}.tmp"));
     let mut options = tokio::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -510,7 +522,7 @@ async fn persist(directory: &Path, bytes: &[u8]) -> Result<(), ApiErrorCode> {
         .await
         .map_err(|_| ApiErrorCode::UpstreamUnavailable)?;
     drop(file);
-    tokio::fs::rename(temporary, directory.join("journal.json"))
+    tokio::fs::rename(temporary, directory.join(format!("{stem}.json")))
         .await
         .map_err(|_| ApiErrorCode::UpstreamUnavailable)?;
     let directory = tokio::fs::File::open(directory)

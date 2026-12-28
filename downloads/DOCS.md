@@ -91,6 +91,18 @@ health observations, not a prerequisite for every request.
 Plex's identity health check accepts a URL without an API key; a configured
 Plex token is optional and is sent only to that server.
 
+When Plex is configured, successful Radarr and Sonarr imports and upgrades
+automatically request a scan of the affected folder. The managers and Plex
+must use matching absolute paths and the Plex connection must be authorized
+to scan. Imports in the same folder are batched. Keep scheduled Plex scans
+for changes outside the managers. Remove any parallel import-to-scan
+automations once automatic scanning is verified.
+
+The companion reports new imports, quality changes and subsequent verification
+updates in Home Assistant. It replaces superseded notices for a movie or
+numbered episode and reports when English subtitles are confirmed. A scan
+alone does not mark a file ready.
+
 The Downloads sidebar searches, requests, and reports progress and health.
 Quality profiles, library folders and downloader settings stay in their native
 apps. Downloads keeps only private references to the configured native choices,

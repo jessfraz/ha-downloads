@@ -1,3 +1,11 @@
+# 0.8.0
+
+- See why an import was reported, including quality changes, Plex verification
+  and English subtitle availability. New versions replace the previous notice
+  for the same movie or episode.
+- With Plex configured, Downloads scans the affected movie or episode folder
+  after successful imports and upgrades. No separate HA automation is needed.
+
 # 0.7.10
 
 - Verify imports and subtitles when Plex searches only its own IDs. Downloads

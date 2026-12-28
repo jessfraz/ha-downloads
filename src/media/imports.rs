@@ -14,7 +14,7 @@ use crate::media::{
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-const WINDOW: usize = 1000;
+pub(super) const WINDOW: usize = 1000;
 const SCOPE: &str = "imports-v1";
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -58,7 +58,10 @@ struct ImportObservation {
     proof: ProofInput,
 }
 impl MediaService {
-    async fn native_imports(&self, manager: ManagerId) -> (Vec<NativeImport>, SourceCoverage) {
+    pub(super) async fn native_imports(
+        &self,
+        manager: ManagerId,
+    ) -> (Vec<NativeImport>, SourceCoverage) {
         let component = match manager {
             ManagerId::Radarr => Component::Radarr,
             ManagerId::Sonarr => Component::Sonarr,

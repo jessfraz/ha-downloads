@@ -1,5 +1,5 @@
 //! Optional proof that Plex observes this exact imported file, not an older
-//! edition with the same title. Paths remain private comparison inputs only.
+//! edition with the same title. Paths stay between native managers and Plex.
 use crate::{
     config::MediaConnection,
     media::{
@@ -47,6 +47,25 @@ struct LibrarySection {
 #[derive(Deserialize)]
 struct LibraryLocation {
     path: String,
+}
+pub(super) struct ImportLibraries(Sections);
+impl ImportLibraries {
+    /// Never guess a section, use a partial string prefix or refresh a whole root.
+    pub(super) fn section(&self, manager: ManagerId, folder: &Path) -> Option<u64> {
+        let kind = match manager {
+            ManagerId::Radarr => "movie",
+            ManagerId::Sonarr => "show",
+        };
+        let mut matches = self.0.directories.iter().filter(|section| {
+            section.kind == kind
+                && section.locations.iter().any(|location| {
+                    let root = Path::new(&location.path);
+                    root.is_absolute() && folder != root && folder.starts_with(root)
+                })
+        });
+        let key = matches.next()?.key.get()?;
+        (key > 0 && matches.next().is_none()).then_some(key)
+    }
 }
 #[derive(Deserialize)]
 struct MetadataContainer {
@@ -210,6 +229,31 @@ impl<'a> Plex<'a> {
         self.get::<Sections>("library/sections", &[])
             .await
             .map(|_| ())
+    }
+
+    pub(super) async fn import_libraries(&self) -> Result<ImportLibraries, UnavailableReason> {
+        self.get("library/sections", &[]).await.map(ImportLibraries)
+    }
+
+    pub(super) async fn scan_folder(
+        &self,
+        section: u64,
+        folder: &Path,
+    ) -> Result<(), UnavailableReason> {
+        let path = folder.to_str().ok_or(UnavailableReason::InvalidResponse)?;
+        let response = self
+            .request(
+                Method::GET,
+                &format!("library/sections/{section}/refresh"),
+                &[("path", path.into())],
+            )?
+            .send()
+            .await
+            .map_err(|_| UnavailableReason::Connection)?;
+        if !response.status().is_success() {
+            return Err(UnavailableReason::Connection);
+        }
+        Ok(())
     }
 
     pub(crate) async fn confirm_title_removed(

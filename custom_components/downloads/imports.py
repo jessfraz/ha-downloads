@@ -53,6 +53,38 @@ class ImportedItem:
     plex_message: str
     subtitle_message: str
     subtitle_state: str
+    quality: str | None
+    resolution: int | None
+    english: bool
+
+    @property
+    def group(self) -> tuple[str, object, str | None]:
+        """Only combine known versions of the same movie or numbered episode."""
+        if self.manager == "radarr":
+            return self.manager, self.media["tmdb_id"], None
+        return self.manager, self.media["tvdb_id"], self.episode or self.id
+
+    def notice(self, prior: ImportedItem | None, update: bool) -> tuple[str, str]:
+        reason = "New import"
+        quality = self.quality or ""
+        if prior is not None:
+            reason = "New version"
+            if prior.quality and quality and prior.quality != quality:
+                reason = "Quality change"
+                quality = f"{prior.quality} → {quality}"
+            if prior.resolution and self.resolution and self.resolution > prior.resolution:
+                reason = "Resolution upgrade"
+        label = self.title + (f" {self.episode}" if self.episode else "")
+        title = f"{'Verification update' if update else reason}: {label}"
+        detail = reason + (f": {quality}" if quality else "")
+        if update:
+            detail += ". This is a status update, not another download"
+        message = (
+            f"{self.manager.capitalize()} · {detail}.\n\n"
+            f"{self.plex_message} {self.subtitle_message}"
+        )
+        # Treat manager and Plex strings as text, not notification markdown.
+        return title, re.sub(r"([\\`*_{}\[\]()#+.!|<>])", r"\\\1", message)
 
     @classmethod
     def parse(cls, value: object) -> ImportedItem:
@@ -90,8 +122,14 @@ class ImportedItem:
             season = integer(number["season"], maximum=65535)
             index = integer(number["number"], maximum=65535)
             episode = f"S{season:02}E{index:02}"
+        quality = None
+        resolution = None
         if data["quality"] is not None:
             validate_quality(data["quality"])
+            observed_quality = record(data["quality"])
+            quality = text(observed_quality["name"])
+            if observed_quality["resolution"] is not None:
+                resolution = integer(observed_quality["resolution"])
         imported_at = _timestamp(data["imported_at"])
         observed = integer(data["observed_at_unix_ms"])
         if int(imported_at.timestamp() * 1000) > observed + 60_000:
@@ -101,7 +139,7 @@ class ImportedItem:
         if state == "verified":
             exact(plex, {"state", "observed_at_unix_ms"})
             integer(plex["observed_at_unix_ms"])
-            plex_message = "Plex: verified available."
+            plex_message = "Plex verified."
         elif state == "not_configured":
             exact(plex, {"state"})
             plex_message = "Plex: not configured."
@@ -109,9 +147,16 @@ class ImportedItem:
             exact(plex, {"state", "reason"})
             if text(plex["reason"]) not in (_UNKNOWN_PLEX if state == "unknown" else _UNAVAILABLE):
                 raise ValueError("Invalid Plex evidence")
-            plex_message = "Plex: not yet verified."
+            plex_message = {
+                "older_version": "Plex still shows the previous file.",
+                "not_matched": "Waiting for Plex to match this file.",
+                "ambiguous_match": "Plex found multiple possible matches.",
+                "identity_unavailable": "Plex: missing media identity.",
+                "file_evidence_missing": "Plex: file details pending.",
+            }.get(text(plex["reason"]), "Plex unavailable; file not yet verified.")
         else:
             raise ValueError("Invalid Plex state")
+        english = False
         subtitles = record(data["subtitles"])
         subtitle_state = text(subtitles.get("state"))
         if subtitle_state == "verified":
@@ -122,10 +167,13 @@ class ImportedItem:
             languages = subtitles["languages"]
             if not isinstance(languages, list) or len(languages) > 100:
                 raise ValueError("Invalid subtitle languages")
-            names = sorted({text(language, maximum=80) for language in languages})
-            subtitle_message = (
-                "Subtitles: verified" + (f" ({', '.join(names)})" if names else "") + "."
-            )
+            names = {text(language, maximum=80).casefold() for language in languages}
+            english = bool(names & {"english", "eng", "en"})
+            if english:
+                subtitle_message = "English subtitles verified."
+            else:
+                display = ", ".join(sorted(names)[:8]) or "language unknown"
+                subtitle_message = f"Subtitles present ({display}). English not verified."
         elif subtitle_state == "missing":
             if state != "verified":
                 raise ValueError("Missing subtitles require verified file evidence")
@@ -136,7 +184,11 @@ class ImportedItem:
             exact(subtitles, {"state", "reason"})
             if text(subtitles["reason"]) not in {"plex_unverified", "streams_unavailable"}:
                 raise ValueError("Invalid subtitle evidence")
-            subtitle_message = "Subtitles: not yet verified."
+            subtitle_message = (
+                "Subtitles: stream details pending."
+                if state == "verified"
+                else "Subtitles: waiting for Plex verification."
+            )
         else:
             raise ValueError("Invalid subtitle state")
         return cls(
@@ -151,6 +203,9 @@ class ImportedItem:
             plex_message,
             subtitle_message,
             subtitle_state,
+            quality,
+            resolution,
+            english,
         )
 
 
@@ -317,35 +372,42 @@ class ImportNotifications(DataUpdateCoordinator[None]):
             tokens.add(token)
         raise ValueError("Import history exceeds bounded window")
 
+    def _notice_id(self, item: ImportedItem) -> str:
+        return f"downloads_{self.entry_id}_{item.id.replace(':', '_')}"
+
     async def _async_update_data(self) -> None:
         try:
             await self._load()
-            items = await self._read()
-            for item in sorted(items, key=lambda value: (value.imported_at, value.id)):
-                at = int(item.imported_at.timestamp() * 1000)
-                previous = self._notified.get(item.id)
-                seen = self._seen.contains(item.id)
-                if at < self._baseline or (seen and previous is None):
-                    continue
-                label = item.title + (f" {item.episode}" if item.episode else "")
-                title = (
-                    f"Available in Plex: {label}" if item.plex_verified else f"Imported: {label}"
-                )
-                message = (
-                    f"{label} was imported into your library.\n\n"
-                    f"{item.plex_message}\n\n{item.subtitle_message}"
-                )
-                # A corrected title or reordered subtitle languages is not a new completion.
-                signature = f"{item.plex_verified}:{item.subtitle_state}"
-                if signature != previous:
-                    # Notification Markdown is data; native titles/languages cannot create links.
-                    safe_message = re.sub(r"([\\`*_{}\[\]()#+.!|<>])", r"\\\1", message)
-                    persistent_notification.async_create(
-                        self.hass,
-                        safe_message,
-                        title,
-                        notification_id=f"downloads_{self.entry_id}_{item.id.replace(':', '_')}",
-                    )
+            groups: dict[tuple[str, object, str | None], list[ImportedItem]] = {}
+            for item in await self._read():
+                if int(item.imported_at.timestamp() * 1000) >= self._baseline:
+                    groups.setdefault(item.group, []).append(item)
+            for versions in groups.values():
+                versions.sort(key=lambda row: (row.imported_at, int(row.id.split(":")[1])))
+                newest = versions[-1]
+                prior = versions[-2] if len(versions) > 1 else None
+                for item in versions:
+                    previous = self._notified.get(item.id)
+                    seen = self._seen.contains(item.id)
+                    if seen and previous is None:
+                        continue
+                    # Upgrade the old signature quietly. Do not resurrect dismissed notices.
+                    legacy = f"{item.plex_verified}:{item.subtitle_state}"
+                    signature = f"{legacy}:{item.english}"
+                    if previous == legacy:
+                        self._notified[item.id] = signature
+                        self._dirty = True
+                        continue
+                    if signature == previous:
+                        continue
+                    if item is newest:
+                        title, message = item.notice(prior, seen)
+                        for old in versions[:-1]:
+                            persistent_notification.async_dismiss(self.hass, self._notice_id(old))
+                        persistent_notification.async_create(
+                            self.hass, message, title, notification_id=self._notice_id(item)
+                        )
+                    # Delivery is grouped; automation events remain per native import.
                     payload = {
                         "import_id": item.id,
                         "media": item.media,
@@ -366,7 +428,7 @@ class ImportNotifications(DataUpdateCoordinator[None]):
                     self._seen.add(item.id)
                     self._dirty = True
             if len(self._notified) > 2000:
-                live = {item.id for item in items}
+                live = {item.id for versions in groups.values() for item in versions}
                 self._notified = {
                     key: value for key, value in self._notified.items() if key in live
                 }

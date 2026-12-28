@@ -12,6 +12,7 @@ pub mod model;
 mod native;
 mod plex;
 mod requests;
+mod scans;
 pub mod service;
 pub mod store;
 mod supervisor;
