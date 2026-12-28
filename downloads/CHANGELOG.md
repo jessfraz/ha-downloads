@@ -1,3 +1,9 @@
+# 0.7.10
+
+- Verify imports and subtitles when Plex searches only its own IDs. Downloads
+  can now find candidates by title, but still checks the external ID and the
+  exact imported file before marking anything ready.
+
 # 0.7.9
 
 - Use the shared default palette, honor custom Home Assistant themes, and give

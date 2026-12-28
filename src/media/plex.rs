@@ -290,7 +290,51 @@ impl<'a> Plex<'a> {
         }
         Ok(!remaining)
     }
-    pub async fn verify(&self, proof: &ProofInput) -> (PlexImportStatus, SubtitleImportStatus) {
+    async fn import_candidates(
+        &self,
+        proof: &ProofInput,
+        guid: &str,
+        title: &str,
+    ) -> Result<MetadataContainer, UnavailableReason> {
+        let query = [
+            ("type", proof.plex_type.to_string()),
+            ("includeGuids", "1".into()),
+            ("guid", guid.to_owned()),
+        ];
+        let matches: MetadataContainer = self.get("library/all", &query).await?;
+        if !matches.metadata.is_empty()
+            || matches
+                .total_size
+                .as_ref()
+                .is_some_and(|n| n.get() != Some(0))
+        {
+            return Ok(matches);
+        }
+
+        // Some servers filter only on the primary plex:// GUID, even when
+        // includeGuids returns the TMDB/TVDB ID. A title narrows the search;
+        // only the metadata and exact imported file below can verify it.
+        let mut query = vec![
+            ("type", proof.plex_type.to_string()),
+            ("includeGuids", "1".into()),
+        ];
+        match (proof.plex_type, &proof.episode) {
+            (1, _) => query.push(("title", title.to_owned())),
+            (4, Some(episode)) => query.extend([
+                ("show.title", title.to_owned()),
+                ("season.index", episode.season.to_string()),
+                ("episode.index", episode.number.to_string()),
+            ]),
+            _ => return Ok(matches),
+        }
+        self.get("library/all", &query).await
+    }
+
+    pub async fn verify(
+        &self,
+        proof: &ProofInput,
+        title: &str,
+    ) -> (PlexImportStatus, SubtitleImportStatus) {
         let Some(guid) = proof.guid.as_deref() else {
             return unknown(ImportVerificationReason::IdentityUnavailable);
         };
@@ -300,12 +344,7 @@ impl<'a> Plex<'a> {
         ) else {
             return unknown(ImportVerificationReason::FileEvidenceMissing);
         };
-        let query = [
-            ("type", proof.plex_type.to_string()),
-            ("guid", guid.to_owned()),
-            ("includeGuids", "1".into()),
-        ];
-        let candidates = match self.get::<MetadataContainer>("library/all", &query).await {
+        let candidates = match self.import_candidates(proof, guid, title).await {
             Ok(value) => value,
             Err(reason) => return unavailable(reason),
         };

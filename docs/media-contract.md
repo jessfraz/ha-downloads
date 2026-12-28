@@ -139,7 +139,10 @@ queue ID. Only successful native import events produce these records.
 Plex evidence is `not_configured|unavailable|unknown|verified`; unknown and
 unavailable states carry closed reasons. Verification requires canonical
 identity, the same imported file and size, current Plex metadata, and file
-availability. Subtitle evidence is `unknown|verified|missing`; verified
+availability. If the external ID lookup returns no candidates, Downloads
+tries one bounded lookup by movie title or by series title, season and episode.
+A title match alone never verifies an import.
+Subtitle evidence is `unknown|verified|missing`; verified
 languages belong to that same imported file. These checks do not test playback
 or establish that every preferred subtitle language is present.
 

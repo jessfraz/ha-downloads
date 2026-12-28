@@ -181,7 +181,7 @@ impl MediaService {
                             Ok(()) => {
                                 for row in &mut rows {
                                     (row.item.plex, row.item.subtitles) =
-                                        plex.verify(&row.proof).await;
+                                        plex.verify(&row.proof, &row.item.title).await;
                                 }
                             }
                             Err(reason) => {
