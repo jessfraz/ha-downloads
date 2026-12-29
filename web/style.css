@@ -101,7 +101,7 @@ p { line-height: 1.6; }
 }
 .stack-health-button[aria-expanded="true"] { background:var(--soft); }
 .stack-health-button[data-state="healthy"] .icon { color:var(--kit-success-ink); }
-.stack-health-button[data-state="degraded"] { color:var(--kit-warning-ink); }
+.stack-health-button:is([data-state="degraded"], [data-state="advisory"]) { color:var(--kit-warning-ink); }
 .stack-health-panel { padding-block-start:4px; margin-bottom:18px; }
 .stack-health-grid {
   display:grid;

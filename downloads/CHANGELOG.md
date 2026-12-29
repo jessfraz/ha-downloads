@@ -1,3 +1,9 @@
+# 0.8.3
+
+- Show a quiet warning when downloads are ready but a service needs attention.
+  Keep search in place and open details automatically only for blocking
+  problems.
+
 # 0.8.2
 
 - Start with search, browse titles by poster and show progress where work is

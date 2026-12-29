@@ -485,13 +485,66 @@ test("missing native defaults explains the parent-app setup without exposing set
   assert.equal(fixture.apiCalls.some(({ path }) => path.startsWith("profiles") || path.startsWith("managers/")), false);
 });
 
+test("service warnings stay visible without hiding search or blocking ready downloads", async (t) => {
+  const { page, fixture } = await panel(t, { viewport: { width: 320, height: 568 } });
+  const status = page.locator("#stack-health-toggle");
+  const details = page.locator("#stack-health-panel");
+  function withWarnings() {
+    const snapshot = healthy();
+    for (const item of snapshot.components.filter(({ component }) => ["radarr", "sonarr"].includes(component))) {
+      item.observation.outcome = {
+        state: "degraded",
+        issues: [{ code: "indexer_unavailable", severity: "warning", message: "An indexer needs attention." }],
+      };
+    }
+    return snapshot;
+  }
+  const earlier = withWarnings();
+  fixture.health = earlier;
+  await refreshDetails(page);
+  await details.getByText("An indexer needs attention.", { exact: true }).first().waitFor({ state: "attached" });
+  assert.equal(await status.textContent(), "Downloads ready. 2 services need attention");
+  assert.equal(await status.locator("use").getAttribute("href"), "#icon-alert");
+  assert.equal(await details.isVisible(), false);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await capture(page, "downloads-notice.png", false);
+
+  const blocked = healthy();
+  blocked.readiness[0].state = "blocked";
+  blocked.readiness[0].reasons = ["indexer_unavailable"];
+  fixture.health = blocked;
+  await refreshDetails(page);
+  await details.waitFor({ state: "visible" });
+  assert.equal(await status.textContent(), "Download stack needs attention");
+  fixture.health = earlier;
+  await refreshDetails(page);
+  await page.getByRole("button", { name: "Download stack status stale" }).waitFor();
+  assert.equal(await details.isVisible(), true);
+  fixture.health = withWarnings();
+  await refreshDetails(page);
+  await details.waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "Downloads ready. 2 services need attention" }).click();
+  assert.match(await page.locator("#stack-health-note").innerText(), /available/);
+  assert.equal(await details.getByText("An indexer needs attention.", { exact: true }).count(), 2);
+  assert.equal(await details.getByText("Needs attention", { exact: true }).count(), 0);
+  await capture(page, "downloads-notice-details.png", false);
+
+  fixture.health = healthy();
+  await refreshDetails(page);
+  await page.getByRole("button", { name: "Download stack healthy" }).waitFor();
+  assert.equal(await details.isVisible(), true);
+  assert.equal(await status.locator("use").getAttribute("href"), "#icon-shield");
+  assert.deepEqual(fixture.errors, []);
+  assert.equal(fixture.posts.length, 0);
+});
+
 test("server-owned safe health messages explain an update warning as text", async (t) => {
   const { page, fixture } = await panel(t);
   const snapshot = healthy();
   snapshot.components.push({ component: "prowlarr", observation: { state: "observed", freshness: "fresh", observed_at_unix_ms: snapshot.generated_at_unix_ms, expires_at_unix_ms: snapshot.generated_at_unix_ms + 60000, outcome: { state: "degraded", issues: [{ code: "upstream_health", severity: "warning", message: "Prowlarr could not check for updates. <b>Indexers remain available.</b>" }] } } });
   fixture.health = snapshot;
   await refreshDetails(page);
-  await page.getByRole("button", { name: "Download stack healthy", exact: true }).click();
+  await page.getByRole("button", { name: "Downloads ready. 1 service needs attention", exact: true }).click();
   await page.locator("#stack-health-components").getByText("Prowlarr could not check for updates. <b>Indexers remain available.</b>", { exact: true }).waitFor();
   assert.equal(await page.locator("#stack-health-components b").count(), 0);
   assert.equal(fixture.posts.length, 0);
