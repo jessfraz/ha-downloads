@@ -1,5 +1,6 @@
 """Typed public-contract projections; the Rust service owns domain decisions."""
 
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -310,17 +311,49 @@ class System:
 
 
 @dataclass(frozen=True, slots=True)
+class IndexerBackoff:
+    """Optional public label and UTC deadline, never a native health message."""
+
+    name: str
+    disabled_until: datetime
+
+    @classmethod
+    def parse(cls, value: object) -> Self | None:
+        if not isinstance(value, dict):
+            return None
+        name, until = value.get("name"), value.get("disabled_until")
+        if (
+            not isinstance(name, str)
+            or len(name) > 48
+            or not re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,15}(?: [A-Za-z0-9]{1,16})*", name)
+            or not isinstance(until, str)
+            or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|\+00:00)", until)
+        ):
+            return None
+        try:
+            return cls(name, datetime.fromisoformat(until))
+        except ValueError:
+            return None
+
+
+@dataclass(frozen=True, slots=True)
 class HealthIssue:
-    """Keep only closed codes; native service messages are not Repair content."""
+    """Keep typed evidence only; native service messages are not Repair content."""
 
     code: HealthIssueCode
     severity: IssueSeverity
+    indexer_backoff: IndexerBackoff | None = None
 
     @classmethod
     def parse(cls, value: object) -> Self:
         data = record(value)
+        code = HealthIssueCode(text(data.get("code")))
         return cls(
-            HealthIssueCode(text(data.get("code"))), IssueSeverity(text(data.get("severity")))
+            code,
+            IssueSeverity(text(data.get("severity"))),
+            IndexerBackoff.parse(data.get("indexer_backoff"))
+            if code is HealthIssueCode.INDEXER_UNAVAILABLE
+            else None,
         )
 
 

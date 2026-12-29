@@ -26,6 +26,13 @@ links. Routine new-version notices do not create service Repairs; failed update
 checks and other native health problems still do. No extra notification or
 monitoring app is installed.
 
+Prowlarr, Radarr and Sonarr can report the same unavailable indexer. One Repair
+lists the reporting services and explains the effect on release searches. It
+shows the name and retry time only for a single verified public indexer pause.
+That time is not proof of recovery. Other failures stay separate, and the
+Repair only reports requests, transfers and imports ready when all five
+operation checks are current and ready.
+
 Repairs contain bounded failure codes, not native messages, origins, credentials,
 or media details. A stale or unavailable observation does not clear a confirmed
 failure. Fresh healthy evidence clears the relevant issue. A fresh unconfigured

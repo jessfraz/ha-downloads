@@ -103,6 +103,9 @@ p { line-height: 1.6; }
 .stack-health-button[data-state="healthy"] .icon { color:var(--kit-success-ink); }
 .stack-health-button:is([data-state="degraded"], [data-state="advisory"]) { color:var(--kit-warning-ink); }
 .stack-health-panel { padding-block-start:4px; margin-bottom:18px; }
+.stack-health-indexers { margin-block:12px; font-size:.875rem; overflow-wrap:anywhere; }
+.stack-health-indexers strong { font-weight:600; color:var(--kit-warning-ink); }
+.stack-health-indexers p { margin:3px 0 0; max-width:72ch; }
 .stack-health-grid {
   display:grid;
   grid-template-columns:repeat(auto-fit, minmax(min(100%, 122px), 1fr));

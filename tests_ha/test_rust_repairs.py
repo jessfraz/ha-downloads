@@ -24,7 +24,16 @@ async def test_rust_manager_health_drives_native_repairs(
     await hass.async_block_till_done()
     registry = ir.async_get(hass)
     issue = registry.async_get_issue(DOMAIN, f"{entry.entry_id}_component_prowlarr")
-    if os.environ["DOWNLOADS_INTEROP_HEALTHY"] == "true":
+    if os.environ["DOWNLOADS_INTEROP_CODE"] == "indexer_unavailable":
+        assert issue is None
+        for manager in ("radarr", "sonarr"):
+            assert registry.async_get_issue(DOMAIN, f"{entry.entry_id}_component_{manager}") is None
+        indexers = registry.async_get_issue(DOMAIN, f"{entry.entry_id}_indexers")
+        assert indexers is not None and indexers.translation_key == "indexer_paused"
+        assert indexers.translation_placeholders["indexer"] == "Example Index"
+        assert indexers.translation_placeholders["reporters"] == "Prowlarr, Radarr, Sonarr"
+        assert "Private" not in str(indexers.translation_placeholders)
+    elif os.environ["DOWNLOADS_INTEROP_HEALTHY"] == "true":
         assert issue is None, "a routine release notice is not a service Repair"
     else:
         assert issue is not None, "a failed update check remains actionable"
@@ -33,4 +42,5 @@ async def test_rust_manager_health_drives_native_repairs(
         assert issue.severity in {ir.IssueSeverity.WARNING, ir.IssueSeverity.ERROR}
         assert "Unable to check" not in str(issue.translation_placeholders)
     assert await hass.config_entries.async_remove(entry.entry_id)
+    assert registry.async_get_issue(DOMAIN, f"{entry.entry_id}_indexers") is None
     assert registry.async_get_issue(DOMAIN, f"{entry.entry_id}_component_prowlarr") is None

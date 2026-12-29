@@ -1,3 +1,9 @@
+# 0.8.4
+
+- Group indexer warnings in one repair instead of flagging each service. Show
+  the affected source and retry time when Prowlarr confirms them, and keep
+  unrelated failures separate.
+
 # 0.8.3
 
 - Show a quiet warning when downloads are ready but a service needs attention.

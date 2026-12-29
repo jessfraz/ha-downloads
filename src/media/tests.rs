@@ -41,6 +41,8 @@ struct NativeState {
     movie_queue: Vec<UpQueue>,
     series_queue: Vec<UpQueue>,
     prowlarr_health: Vec<UpHealth>,
+    indexer_status: Vec<PausedFixture>,
+    indexer: Option<IndexerFixture>,
     supervisor_update: Option<bool>,
     supervisor_unrelated: bool,
     native_port: u16,
@@ -76,6 +78,41 @@ struct NativeHealthCheck {
     severity: String,
     message: String,
 }
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PausedFixture {
+    indexer_id: u32,
+    disabled_till: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct IndexerFixture {
+    id: u32,
+    name: &'static str,
+    definition_name: &'static str,
+    privacy: &'static str,
+    enable: bool,
+    description: &'static str,
+}
+
+fn paused_indexer(state: &mut NativeState) -> String {
+    let until = crate::media::requests::utc_timestamp(crate::monitor::unix_ms() + 900_000).unwrap();
+    state.indexer_status = vec![PausedFixture {
+        indexer_id: 7,
+        disabled_till: until.clone(),
+    }];
+    state.indexer = Some(IndexerFixture {
+        id: 7,
+        name: "Example Index",
+        definition_name: "exampleindex",
+        privacy: "public",
+        enable: true,
+        description: "private provider configuration",
+    });
+    until
+}
+
 struct Native {
     url: String,
     state: Arc<Mutex<NativeState>>,
@@ -334,6 +371,8 @@ async fn handle_native(mut stream: TcpStream, state: Arc<Mutex<NativeState>>) {
             .unwrap()
         }
         ("GET", "/api/v3/health") => serde_json::to_vec(&guard.health).unwrap(),
+        ("GET", "/api/v1/indexerstatus") => serde_json::to_vec(&guard.indexer_status).unwrap(),
+        ("GET", "/api/v1/indexer/7") => serde_json::to_vec(&guard.indexer).unwrap(),
         ("GET", "/api/v3/history") => {
             let sonarr = headers
                 .lines()
@@ -2146,6 +2185,14 @@ async fn real_home_assistant_repairs_use_native_manager_health() {
     for (checks, expected) in [
         (
             vec![check(
+                "IndexerStatusCheck",
+                "warning",
+                "Private native details",
+            )],
+            Some(HealthIssueCode::IndexerUnavailable),
+        ),
+        (
+            vec![check(
                 "UpdateCheck",
                 "warning",
                 "New update is available: v2.7.0.5723",
@@ -2190,6 +2237,9 @@ async fn real_home_assistant_repairs_use_native_manager_health() {
     ] {
         let healthy = expected.is_none();
         let mut harness = Harness::new().await;
+        if expected == Some(HealthIssueCode::IndexerUnavailable) {
+            paused_indexer(&mut *harness.native.state.lock().await);
+        }
         harness.native.state.lock().await.health = checks;
         harness.config.prowlarr = harness.config.radarr.clone();
         harness.restart().await;
@@ -2470,6 +2520,81 @@ async fn wait_prowlarr(harness: &Harness) -> HealthOutcome {
     })
     .await
     .unwrap()
+}
+
+#[tokio::test]
+async fn indexer_backoff_requires_one_current_public_definition_not_a_native_message() {
+    for case in [
+        "public",
+        "private",
+        "custom",
+        "ambiguous",
+        "expired",
+        "invalid",
+        "missing",
+        "proxy",
+    ] {
+        let mut harness = Harness::new().await;
+        let until = {
+            let mut native = harness.native.state.lock().await;
+            native.prowlarr_health = vec![UpHealth {
+                source: if case == "proxy" {
+                    "IndexerProxyStatusCheck"
+                } else {
+                    "IndexerStatusCheck"
+                }
+                .into(),
+                severity: "warning".into(),
+                message: Some("Indexers unavailable due to failures: Private Alias".into()),
+                wiki_url: String::new(),
+            }];
+            let until = paused_indexer(&mut native);
+            match case {
+                "private" => native.indexer.as_mut().unwrap().privacy = "private",
+                "custom" => native.indexer.as_mut().unwrap().name = "Private Alias",
+                "ambiguous" => native.indexer_status.push(PausedFixture {
+                    indexer_id: 8,
+                    disabled_till: until.clone(),
+                }),
+                "expired" => native.indexer_status[0].disabled_till = "2000-01-01T00:00:00Z".into(),
+                "invalid" => native.indexer_status[0].disabled_till = "private".into(),
+                "missing" => native.indexer = None,
+                _ => {}
+            }
+            until
+        };
+        harness.start_worker();
+        let HealthOutcome::Degraded { issues } = wait_prowlarr(&harness).await else {
+            panic!("optional detail must not replace the actual failure");
+        };
+        assert_eq!(issues.len(), 1);
+        let issue = &issues[0];
+        assert_eq!(issue.severity, IssueSeverity::Warning);
+        assert_eq!(
+            issue.code == HealthIssueCode::IndexerUnavailable,
+            case != "proxy"
+        );
+        let public = serde_json::to_value(issue).unwrap();
+        assert!(!public.to_string().to_lowercase().contains("private"));
+        if case == "public" {
+            assert_eq!(public["indexer_backoff"]["name"], "Example Index");
+            assert_eq!(public["indexer_backoff"]["disabled_until"], until);
+        } else {
+            assert!(public.get("indexer_backoff").is_none(), "{case}");
+        }
+        let native = harness.native.state.lock().await;
+        assert!(native.calls.iter().all(|(method, _)| method == "GET"));
+        if case == "proxy" {
+            assert!(
+                !native
+                    .calls
+                    .iter()
+                    .any(|(_, path)| path.starts_with("/api/v1/indexer"))
+            );
+        }
+        drop(native);
+        harness.close().await;
+    }
 }
 
 #[tokio::test]

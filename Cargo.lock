@@ -742,7 +742,7 @@ source = "git+https://github.com/jessfraz/ha-app-kit?tag=v0.1.27#a1f68f3c1806705
 
 [[package]]
 name = "ha-downloads"
-version = "0.8.3"
+version = "0.8.4"
 dependencies = [
  "anyhow",
  "clap",
