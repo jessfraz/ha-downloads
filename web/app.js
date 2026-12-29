@@ -13,6 +13,7 @@ function healthDisclosures() {
   let stackHealth = "unknown";
   let stackObserved = false;
   let serviceNotices = 0;
+  let indexerNotice = null;
   let connectionAlert = false;
   let stackAlert = false;
   let openedProtection = false;
@@ -45,17 +46,24 @@ function healthDisclosures() {
     // a visible signal when both endpoints confirm downloads are ready.
     const alert = connection === "degraded" || stackHealth === "degraded";
     const ready = connection === "healthy" && stackHealth === "healthy";
-    const advisory = ready && serviceNotices > 0;
+    const advisory = ready && (serviceNotices > 0 || indexerNotice !== null);
+    const limited = advisory && indexerNotice === "warning" && !serviceNotices;
     let label = "Download stack not verified";
     if (alert) label = "Download stack needs attention";
+    else if (limited) label = "Downloads ready. Limited release search";
+    else if (advisory && indexerNotice === "error" && !serviceNotices) label = "Downloads ready. Indexer error";
+    else if (advisory && indexerNotice) label = `Downloads ready. ${serviceNotices + 1} notices`;
     else if (advisory) label = `Downloads ready. ${serviceNotices} ${serviceNotices === 1 ? "service needs" : "services need"} attention`;
     else if (ready) label = "Download stack healthy";
     else if (stackHealth === "unknown") label = stackObserved ? "Download stack status stale" : "Download stack unavailable";
     toggle.dataset.state = alert ? "degraded" : advisory ? "advisory" : ready ? "healthy" : "unknown";
     toggle.title = label;
-    toggle.querySelector("use").setAttribute("href", alert || advisory ? "#icon-alert" : ready ? "#icon-shield" : "#icon-info");
+    const icon = { degraded: "alert", healthy: "shield", advisory: limited ? "info" : "alert", unknown: "info" };
+    toggle.querySelector("use").setAttribute("href", `#icon-${icon[toggle.dataset.state]}`);
     document.getElementById("stack-health-label").textContent = label;
-    document.getElementById("stack-health-note").textContent = advisory
+    document.getElementById("stack-health-note").textContent = limited
+      ? "Requests, transfers and imports are available."
+      : advisory
       ? "Downloads are available. Each request also checks its media manager."
       : ready ? "Requesting, downloading, and importing are available. Playback is checked separately."
       : alert ? "Check the affected services. Each request also checks its media manager."
@@ -85,10 +93,11 @@ function healthDisclosures() {
   }
   return {
     connection(value) { connection = value; render(); },
-    stack(value, observed, notices) {
+    stack(value, observed, notices, indexers) {
       stackHealth = value;
       stackObserved = observed;
       serviceNotices = notices;
+      indexerNotice = indexers;
       render();
     },
   };
@@ -416,6 +425,7 @@ const guidance = healthDisclosures();
   "use strict";
   const by = (id) => document.getElementById(id);
   const labels = { radarr: "Radarr", sonarr: "Sonarr", prowlarr: "Prowlarr", sabnzbd: "SABnzbd", vpn: "VPN tunnel", firewall: "Firewall", dns: "DNS", storage: "Storage", plex: "Plex" };
+  const indexerManagers = ["prowlarr", "radarr", "sonarr"];
   const errorMessages = {
     authentication_required: "Sign in to Home Assistant again to continue.",
     permission_denied: "This Home Assistant account cannot perform that action.",
@@ -1568,9 +1578,9 @@ const guidance = healthDisclosures();
     for (const readiness of value.readiness) setEvidenceDeadline(readiness, `operation:${readiness.operation}`, value.generated_at_unix_ms, readiness.expires_at_unix_ms, value, timing);
     return value;
   }
-  function componentMessage(observation, stale) {
+  function componentMessage(observation, stale, issues) {
     if (stale) return observation.state === "never_checked" ? "Not checked" : "Status stale";
-    const { state, issues } = observation.outcome;
+    const { state } = observation.outcome;
     if (state !== "degraded") {
       return { healthy: "Healthy", unavailable: "Unavailable", not_configured: "Not configured" }[state];
     }
@@ -1585,18 +1595,55 @@ const guidance = healthDisclosures();
       return fallback[code] || "Check component settings";
     }).join(" · ");
   }
+  function renderIndexers(reports, health, stale) {
+    const notice = by("stack-health-indexers");
+    notice.hidden = !reports.size;
+    if (notice.hidden) { notice.replaceChildren(); return null; }
+    const pause = stale ? null : reports.get("prowlarr")?.indexer_backoff;
+    const until = Date.parse(pause?.disabled_until);
+    const now = health.generated_at_unix_ms + performance.now() - responseTimings.get(health).startedAt;
+    const managers = indexerManagers.filter((key) => reports.has(key)).map((key) => labels[key]);
+    const severity = [...reports.values()].every((issue) => issue.severity === "warning") ? "warning" : "error";
+    let title = "Indexer unavailable";
+    let detail = `Reported by ${managers.join(", ")}. Check ${managers[0]} → System → Status for affected indexers.`;
+    if (until > now && typeof pause?.name === "string" && pause.name.length <= 48 &&
+        /^[A-Za-z][A-Za-z0-9]{0,15}(?: [A-Za-z0-9]{1,16})*$/.test(pause.name)) {
+      const time = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit" }).format(until);
+      title = `Prowlarr paused ${pause.name}`;
+      detail = `Requests to this indexer failed. Prowlarr can try again after ${time}.`;
+    }
+    const impact = severity === "error" ? "Release searches may fail." : "Release searches may miss results.";
+    notice.replaceChildren(node("strong", "", title), node("p", "", `${detail} ${impact}`));
+    return severity;
+  }
   function renderHealth() {
     const health = state.health;
     let notices = 0;
+    const indexers = new Map();
     const rows = health ? health.components.map(({ component, observation }) => {
       const element = node("div", "stack-health-item"); element.append(node("strong", "", labels[component]));
       const stale = state.healthFailed || observation.state !== "observed" || observation.freshness === "stale" || !evidenceFresh(observation);
       const outcome = observation.state === "observed" ? observation.outcome.state : "never_checked";
+      // Separate the shared search limitation from the managers reporting it.
+      let issues = observation.outcome?.issues;
+      if (!stale && outcome === "degraded" && indexerManagers.includes(component) && Array.isArray(issues)) {
+        const indexer = issues.find(({ code, severity }) => code === "indexer_unavailable" && severity === "error")
+          || issues.find(({ code }) => code === "indexer_unavailable");
+        if (indexer) {
+          indexers.set(component, indexer);
+          issues = issues.filter(({ code }) => code !== "indexer_unavailable");
+          if (!issues.length) {
+            element.dataset.state = "indexer";
+            element.append(node("span", "", indexer.severity === "warning" ? "Available" : "Indexer error"));
+            return element;
+          }
+        }
+      }
       // An optional service that hasn't been set up isn't a failed check.
       const issue = outcome === "degraded" || outcome === "unavailable";
       if (stale || issue) notices++;
       element.dataset.state = stale ? "unknown" : issue ? "degraded" : outcome;
-      element.append(node("span", "", componentMessage(observation, stale)));
+      element.append(node("span", "", componentMessage(observation, stale, issues)));
       return element;
     }) : [];
     by("stack-health-components").replaceChildren(...rows);
@@ -1604,7 +1651,8 @@ const guidance = healthDisclosures();
     const stale = state.healthFailed || readiness.length === 0 || readiness.some((r) => !evidenceFresh(r));
     const blocked = readiness.some((r) => r.state === "blocked");
     const tone = stale ? "unknown" : blocked ? "degraded" : "healthy";
-    guidance.stack(tone, Boolean(health), notices);
+    const indexerNotice = renderIndexers(indexers, health, stale);
+    guidance.stack(tone, Boolean(health), notices, indexerNotice);
     by("stack-health-freshness").textContent = health ? `Snapshot received ${Math.max(0, Math.floor((performance.now() - responseTimings.get(health).receivedAt) / 1000))} seconds ago` : "Not verified";
     updateRequestButton();
   }

@@ -131,6 +131,14 @@
     }
   },
   "issues": {
+    "indexer_paused": {
+      "title": "Prowlarr paused {indexer}",
+      "description": "Requests to this indexer failed. Prowlarr can try again after **{until}**.\n\n{impact} {readiness}\n\n**Reported by:** {reporters}\n\nIf this keeps happening, check **{manager} → System → Events** for the failed requests. This repair clears when the indexer checks pass. [Downloads integration]({integration_url})"
+    },
+    "indexer_unavailable": {
+      "title": "Release search is limited",
+      "description": "One or more indexers are unavailable. {impact} {readiness}\n\n**Reported by:** {reporters}\n\nCheck **{manager} → System → Status** for affected indexers and **System → Events** for the cause. This repair clears when the indexer checks pass. [Downloads integration]({integration_url})"
+    },
     "health_failed": {
       "title": "{component} needs attention",
       "description": "The last verified Downloads check reported: **{codes}**.\n\nOpen [Downloads logs]({logs_url}) and the affected service's native settings. [Downloads integration and diagnostics]({integration_url}) provides the current connection state and a diagnostic download.\n\nThis issue clears after a fresh check confirms the failure has cleared. A stale or unavailable check does not prove recovery. No settings, queues, or devices are changed by this Repair."

@@ -9,6 +9,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.translation import async_get_translations
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import async_fire_time_changed
@@ -16,6 +17,7 @@ from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.downloads import DownloadsConfigEntry
 from custom_components.downloads.const import DOMAIN
+from custom_components.downloads.models import Operation
 
 from .conftest import LEGACY_HEALTH_URL, Backend, LegacySupervisor, health, legacy_health_record
 
@@ -180,11 +182,192 @@ async def test_available_home_assistant_package_is_not_a_functional_repair(
     assert registry.async_get_issue(DOMAIN, issue_id) is None
     prowlarr["observation"]["outcome"]["issues"].append(failure)
     await entry.runtime_data.async_refresh()
-    issue = registry.async_get_issue(DOMAIN, issue_id)
+    assert registry.async_get_issue(DOMAIN, issue_id) is None
+    indexers_id = f"{entry.entry_id}_indexers"
+    issue = registry.async_get_issue(DOMAIN, indexers_id)
     assert issue is not None and issue.data == {"codes": "indexer_unavailable"}
     prowlarr["observation"]["outcome"]["issues"] = [notice]
     await entry.runtime_data.async_refresh()
+    assert registry.async_get_issue(DOMAIN, indexers_id) is None
     assert registry.async_get_issue(DOMAIN, issue_id) is None
+
+
+def indexer_snapshot() -> dict[str, object]:
+    response = health()
+    response["readiness"] = [
+        {**response["readiness"][0], "operation": operation.value} for operation in Operation
+    ]
+    until = dt_util.utcnow() + timedelta(minutes=15)
+    for item in response["components"]:
+        if item["component"] not in {"prowlarr", "radarr", "sonarr"}:
+            continue
+        issue = {"code": "indexer_unavailable", "severity": "warning", "message": "private"}
+        if item["component"] == "prowlarr":
+            issue["indexer_backoff"] = {
+                "name": "Example Index",
+                "disabled_until": until.isoformat(),
+            }
+        item["observation"]["outcome"] = {"state": "degraded", "issues": [issue]}
+    return response
+
+
+async def test_indexer_repair_consolidates_existing_warnings_without_hiding_other_faults(
+    hass: HomeAssistant, entry: DownloadsConfigEntry, backend: Backend
+) -> None:
+    registry = ir.async_get(hass)
+    indexers_id = f"{entry.entry_id}_indexers"
+    managers = ("prowlarr", "radarr", "sonarr")
+    for manager in managers:
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            f"{entry.entry_id}_component_{manager}",
+            config_entry_id=entry.entry_id,
+            is_persistent=True,
+            is_fixable=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key="health_failed",
+            data={"codes": "indexer_unavailable"},
+        )
+    response = indexer_snapshot()
+    backend.responses[("GET", "/api/v1/health/stack")] = (200, response)
+    await entry.runtime_data.async_refresh()
+    issue = registry.async_get_issue(DOMAIN, indexers_id)
+    assert issue is not None and issue.is_persistent and not issue.is_fixable
+    assert issue.config_entry_id == entry.entry_id
+    assert issue.severity is ir.IssueSeverity.WARNING
+    assert issue.translation_key == "indexer_paused"
+    fields = issue.translation_placeholders
+    assert fields["indexer"] == "Example Index"
+    assert fields["reporters"] == "Prowlarr, Radarr, Sonarr"
+    assert "ready" in fields["readiness"] and fields["until"]
+    assert "private" not in str(fields)
+    translations = await async_get_translations(hass, "en", "issues", {DOMAIN})
+    prefix = f"component.{DOMAIN}.issues.{issue.translation_key}"
+    assert translations[f"{prefix}.title"].format(**fields) == "Prowlarr paused Example Index"
+    body = translations[f"{prefix}.description"].format(**fields)
+    assert "try again after" in body and "System → Events" in body
+    assert "indexer_unavailable" not in body
+    for manager in managers:
+        assert registry.async_get_issue(DOMAIN, f"{entry.entry_id}_component_{manager}") is None
+
+    # A shared advisory and an independent outage have separate owners and severity.
+    sonarr = next(item for item in response["components"] if item["component"] == "sonarr")
+    sonarr["observation"]["outcome"]["issues"].append(
+        {"code": "download_client_unavailable", "severity": "error"}
+    )
+    response["readiness"][1]["state"] = "blocked"
+    await entry.runtime_data.async_refresh()
+    separate = registry.async_get_issue(DOMAIN, f"{entry.entry_id}_component_sonarr")
+    assert separate is not None and separate.data == {"codes": "download_client_unavailable"}
+    assert separate.severity is ir.IssueSeverity.ERROR
+    updated = registry.async_get_issue(DOMAIN, indexers_id)
+    assert updated.created == issue.created and updated.severity is ir.IssueSeverity.WARNING
+    assert "ready" not in updated.translation_placeholders["readiness"]
+
+    sonarr["observation"]["outcome"]["issues"] = [
+        {"code": "upstream_health", "severity": "warning"},
+        {"code": "indexer_unavailable", "severity": "error"},
+    ]
+    await entry.runtime_data.async_refresh()
+    assert registry.async_get_issue(DOMAIN, indexers_id).severity is ir.IssueSeverity.ERROR
+    assert (
+        registry.async_get_issue(DOMAIN, f"{entry.entry_id}_component_sonarr").severity
+        is ir.IssueSeverity.WARNING
+    )
+    assert await hass.config_entries.async_remove(entry.entry_id)
+    assert registry.async_get_issue(DOMAIN, indexers_id) is None
+
+
+@pytest.mark.parametrize("gap", ["missing", "stale", "future", "unavailable", "checks_stale"])
+async def test_indexer_repair_requires_confirmed_recovery(
+    hass: HomeAssistant, entry: DownloadsConfigEntry, backend: Backend, gap: str
+) -> None:
+    registry = ir.async_get(hass)
+    issue_id = f"{entry.entry_id}_indexers"
+    path = ("GET", "/api/v1/health/stack")
+    backend.responses[path] = (200, indexer_snapshot())
+    await entry.runtime_data.async_refresh()
+    assert registry.async_get_issue(DOMAIN, issue_id) is not None
+    ignored = registry.async_ignore(DOMAIN, issue_id, True)
+    partial = health()
+    item = next(item for item in partial["components"] if item["component"] == "prowlarr")
+    if gap == "missing":
+        partial["components"].remove(item)
+    elif gap == "stale":
+        item["observation"]["freshness"] = "stale"
+    elif gap == "future":
+        partial["generated_at_unix_ms"] += 1000
+    elif gap == "unavailable":
+        item["observation"]["outcome"] = {"state": "unavailable", "reason": "connection"}
+    else:
+        item["observation"]["outcome"] = {
+            "state": "degraded",
+            "issues": [{"code": "checks_stale", "severity": "warning"}],
+        }
+    backend.responses[path] = (200, partial)
+    await entry.runtime_data.async_refresh()
+    assert registry.async_get_issue(DOMAIN, issue_id) is ignored
+    backend.responses[path] = (200, indexer_snapshot())
+    await entry.runtime_data.async_refresh()
+    assert registry.async_get_issue(DOMAIN, issue_id).dismissed_version == ignored.dismissed_version
+    backend.responses[path] = (200, health())
+    await entry.runtime_data.async_refresh()
+    assert registry.async_get_issue(DOMAIN, issue_id) is None
+
+
+@pytest.mark.parametrize("bad", ["name", "elapsed", "missing", "malformed"])
+async def test_indexer_repair_without_trusted_detail_is_actionable_not_optimistic(
+    hass: HomeAssistant, entry: DownloadsConfigEntry, backend: Backend, bad: str
+) -> None:
+    response = indexer_snapshot()
+    item = next(item for item in response["components"] if item["component"] == "prowlarr")
+    fault = item["observation"]["outcome"]["issues"][0]
+    if bad == "name":
+        fault["indexer_backoff"]["name"] = "[private](https://example.invalid)"
+    elif bad == "elapsed":
+        fault["indexer_backoff"]["disabled_until"] = "2000-01-01T00:00:00Z"
+    elif bad == "missing":
+        del fault["indexer_backoff"]
+    else:
+        fault["indexer_backoff"] = {"name": "private", "disabled_until": {}}
+    response["readiness"].pop()
+    backend.responses[("GET", "/api/v1/health/stack")] = (200, response)
+    await entry.runtime_data.async_refresh()
+    issue = ir.async_get(hass).async_get_issue(DOMAIN, f"{entry.entry_id}_indexers")
+    assert issue is not None and issue.translation_key == "indexer_unavailable"
+    assert "private" not in str(issue.translation_placeholders)
+    assert "ready" not in issue.translation_placeholders["readiness"]
+    assert issue.translation_placeholders["manager"] == "Prowlarr"
+    translations = await async_get_translations(hass, "en", "issues", {DOMAIN})
+    description = translations[f"component.{DOMAIN}.issues.{issue.translation_key}.description"]
+    assert "Prowlarr → System → Status" in description.format(**issue.translation_placeholders)
+
+
+async def test_indexer_deadline_expires_without_assuming_recovery_or_reading_again(
+    hass: HomeAssistant, entry: DownloadsConfigEntry, backend: Backend, freezer: object
+) -> None:
+    response = indexer_snapshot()
+    item = next(item for item in response["components"] if item["component"] == "prowlarr")
+    pause = item["observation"]["outcome"]["issues"][0]["indexer_backoff"]
+    pause["disabled_until"] = (dt_util.utcnow() + timedelta(seconds=2)).isoformat()
+    backend.responses[("GET", "/api/v1/health/stack")] = (200, response)
+    coordinator = entry.runtime_data
+    await coordinator.async_refresh()
+    coordinator._async_unsub_refresh()
+    registry = ir.async_get(hass)
+    issue_id = f"{entry.entry_id}_indexers"
+    issue = registry.async_get_issue(DOMAIN, issue_id)
+    assert issue.translation_key == "indexer_paused"
+    calls = len(backend.requests)
+    freezer.tick(timedelta(seconds=3))
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+    updated = registry.async_get_issue(DOMAIN, issue_id)
+    assert updated.created == issue.created
+    assert updated.translation_key == "indexer_unavailable"
+    assert "until" not in updated.translation_placeholders
+    assert len(backend.requests) == calls
 
 
 @pytest.mark.parametrize("gap", ["missing", "stale", "future"])

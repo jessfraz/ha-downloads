@@ -712,10 +712,17 @@ pub struct RequestRecord {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+pub struct IndexerBackoff {
+    pub name: String,
+    pub disabled_until: String,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 pub struct HealthIssue {
     pub code: HealthIssueCode,
     pub severity: IssueSeverity,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub indexer_backoff: Option<IndexerBackoff>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "state", rename_all = "snake_case")]

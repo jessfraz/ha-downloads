@@ -189,6 +189,14 @@ Components: `radarr|sonarr|prowlarr|sabnzbd|vpn|firewall|dns|storage|plex`.
 Operations: `request_movie|request_series|transfer|import_movie|import_series`.
 Observations distinguish never-checked, fresh/stale, healthy, degraded,
 unavailable and not-configured. Issues have fixed safe code/severity/message.
+An `indexer_unavailable` issue can also include an optional `indexer_backoff`
+with a public `name` and UTC `disabled_until`. Only a Prowlarr status failure
+triggers the bounded, read-only lookup. A single current pause must match an
+enabled public definition by ID and name. Custom aliases, private definitions,
+ambiguous results and lookup failures leave the issue intact without details.
+The deadline means Prowlarr can try again, not that the source has recovered.
+No native messages or configuration fields are copied into diagnostics.
+
 Update warnings remain visible without blocking unrelated operations.
 When running under Supervisor, a Prowlarr available-version notice is shown
 only when Home Assistant reports an available package for the same configured

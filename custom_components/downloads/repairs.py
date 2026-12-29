@@ -7,13 +7,22 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.util import dt as dt_util
 
 from ._app_kit.repairs import VersionRepairSpec, create_version_fix_flow
 from ._app_kit.version import LOADED_VERSION
 from ._app_kit.versions import ReleaseVersion
 from .client import DownloadsClient
 from .const import API_PREFIX, APP_URL, CONF_ADDON_SLUG, CONF_BACKEND_URL, CONF_TOKEN, DOMAIN
-from .models import Component, HealthIssueCode, HealthSnapshot, HealthState, IssueSeverity, System
+from .models import (
+    Component,
+    HealthIssueCode,
+    HealthSnapshot,
+    HealthState,
+    IssueSeverity,
+    Operation,
+    System,
+)
 from .native_health import HealthData, Reason
 
 _INTEGRATION_URL = "/config/integrations/integration/downloads"
@@ -27,12 +36,14 @@ _PROTECTION_FAILURES = frozenset(
     }
 )
 _UNKNOWN_ISSUES = frozenset({HealthIssueCode.CHECKS_MISSING, HealthIssueCode.CHECKS_STALE})
+_INDEXER_MANAGERS = (Component.PROWLARR, Component.RADARR, Component.SONARR)
 _KEYS = (
     "protection",
     "app",
     "configuration",
     "protection_connection",
     "media_connection",
+    "indexers",
     "version_mismatch",
 )
 
@@ -117,6 +128,69 @@ def async_update_protection(hass: HomeAssistant, entry: ConfigEntry, data: Healt
 
 
 @callback
+def _async_update_indexers(
+    hass: HomeAssistant, entry: ConfigEntry, data: HealthSnapshot, now_ms: int
+) -> None:
+    """The managers can all report the same failed search source."""
+    checked = {
+        item.component: item.issues
+        for item in data.components
+        if item.component in _INDEXER_MANAGERS
+        and item.state_at(now_ms)
+        in {HealthState.HEALTHY, HealthState.NOT_CONFIGURED, HealthState.DEGRADED}
+        and not any(issue.code in _UNKNOWN_ISSUES for issue in item.issues)
+    }
+    reports = [
+        (manager, issue)
+        for manager in _INDEXER_MANAGERS
+        for issue in checked.get(manager, ())
+        if issue.code is HealthIssueCode.INDEXER_UNAVAILABLE
+    ]
+    if not reports:
+        if len(checked) == len(_INDEXER_MANAGERS):
+            async_clear(hass, entry, "indexers")
+        return
+
+    reporters = list(dict.fromkeys(manager.value.title() for manager, _ in reports))
+    error = any(issue.severity is IssueSeverity.ERROR for _, issue in reports)
+    ready = all(data.ready_at(operation, now_ms) for operation in Operation)
+    fields = {
+        "reporters": ", ".join(reporters),
+        "manager": reporters[0],
+        "integration_url": _INTEGRATION_URL,
+        "impact": "Release searches may fail." if error else "Release searches may miss results.",
+        "readiness": (
+            "Requests, transfers and imports were ready at the last check."
+            if ready
+            else "Check System health in Downloads for current availability."
+        ),
+    }
+    key = "indexer_unavailable"
+    manager, first = reports[0]
+    pause = first.indexer_backoff
+    if (
+        manager is Component.PROWLARR
+        and pause is not None
+        and pause.disabled_until.timestamp() * 1000 > now_ms
+    ):
+        key = "indexer_paused"
+        fields["indexer"] = pause.name
+        fields["until"] = dt_util.as_local(pause.disabled_until).strftime("%b %-d, %-I:%M:%S %p %Z")
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        f"{entry.entry_id}_indexers",
+        config_entry_id=entry.entry_id,
+        data={"codes": HealthIssueCode.INDEXER_UNAVAILABLE.value},
+        is_fixable=False,
+        is_persistent=True,
+        severity=ir.IssueSeverity.ERROR if error else ir.IssueSeverity.WARNING,
+        translation_key=key,
+        translation_placeholders=fields,
+    )
+
+
+@callback
 def async_update_components(
     hass: HomeAssistant, entry: ConfigEntry, data: HealthSnapshot, now_ms: int
 ) -> None:
@@ -141,6 +215,7 @@ def async_update_components(
         async_clear(hass, entry, "media_connection")
     if data.generated_at > now_ms:
         return
+    _async_update_indexers(hass, entry, data, now_ms)
     for component in data.components:
         key = f"component_{component.component.value}"
         state = component.state_at(now_ms)
@@ -155,29 +230,29 @@ def async_update_components(
                 (component.unavailable_reason.value,),
             )
         elif state is HealthState.DEGRADED:
-            codes = tuple(
-                sorted(
-                    {
-                        item.code.value
-                        for item in component.issues
-                        if item.code not in _UNKNOWN_ISSUES
-                        and item.code is not HealthIssueCode.UPDATE_AVAILABLE
-                    }
+            faults = tuple(
+                item
+                for item in component.issues
+                if item.code not in _UNKNOWN_ISSUES
+                and item.code is not HealthIssueCode.UPDATE_AVAILABLE
+                and not (
+                    component.component in _INDEXER_MANAGERS
+                    and item.code is HealthIssueCode.INDEXER_UNAVAILABLE
                 )
             )
-            if codes:
+            if faults:
+                codes = tuple(sorted({item.code.value for item in faults}))
                 severity = (
                     ir.IssueSeverity.ERROR
-                    if any(item.severity is IssueSeverity.ERROR for item in component.issues)
+                    if any(item.severity is IssueSeverity.ERROR for item in faults)
                     else ir.IssueSeverity.WARNING
                 )
                 async_report(
                     hass, entry, key, component.component.value.title(), codes, severity=severity
                 )
-            elif component.issues and all(
-                item.code is HealthIssueCode.UPDATE_AVAILABLE for item in component.issues
-            ):
-                # Available packages belong to HA Updates, not service-failure Repairs.
+            elif not any(item.code in _UNKNOWN_ISSUES for item in component.issues):
+                # Retire legacy per-manager indexer issues only on fresh evidence.
+                # Available packages belong to HA Updates, not service Repairs.
                 async_clear(hass, entry, key)
 
 

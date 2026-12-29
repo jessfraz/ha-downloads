@@ -1,9 +1,10 @@
 use crate::{
     media::{
         model::*,
+        requests::{utc_instant, utc_timestamp},
         service::{MediaService, RootObservation},
         supervisor::{UpdateAvailability, UpdateSource},
-        upstream::{UpHealth, UpRoot, UpStatus, read_bytes},
+        upstream::{UpHealth, UpRoot, UpStatus, Upstream, read_bytes},
     },
     status::{DownloaderState, Verification, VpnState},
 };
@@ -510,12 +511,62 @@ fn issue(code: HealthIssueCode, message: &str) -> HealthIssue {
         code,
         severity: IssueSeverity::Error,
         message: message.into(),
+        indexer_backoff: None,
     }
 }
-async fn manager_health(
-    up: &crate::media::upstream::Upstream,
-    updates: Option<(&UpdateSource, &str)>,
-) -> HealthOutcome {
+
+// Prowlarr's health message is translated free text and can contain private
+// aliases. Name a source only when one current pause identifies a public
+// definition by ID. Never serialize the configuration or the native message.
+async fn indexer_backoff(up: &Upstream) -> Option<IndexerBackoff> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Pause {
+        indexer_id: std::num::NonZeroU32,
+        disabled_till: String,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Definition {
+        id: std::num::NonZeroU32,
+        name: String,
+        definition_name: String,
+        privacy: String,
+        enable: bool,
+    }
+
+    let pauses = up.get::<Vec<Pause>>("indexerstatus", &[]).await.ok()?;
+    let [pause] = pauses.as_slice() else {
+        return None;
+    };
+    let until = utc_instant(&pause.disabled_till)?;
+    if until <= utc_instant(&utc_timestamp(crate::monitor::unix_ms()).ok()?)? {
+        return None;
+    }
+    let path = format!("indexer/{}", pause.indexer_id);
+    let definition = up.get::<Definition>(&path, &[]).await.ok()?;
+    let name = definition.name;
+    if definition.id != pause.indexer_id
+        || !definition.enable
+        || definition.privacy != "public"
+        || name.len() > 48
+        || !name.starts_with(|c: char| c.is_ascii_alphabetic())
+        || !name.split(' ').all(|part| {
+            (1..=16).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+        || !name
+            .replace(' ', "")
+            .eq_ignore_ascii_case(&definition.definition_name.replace(' ', ""))
+    {
+        return None;
+    }
+    Some(IndexerBackoff {
+        name,
+        disabled_until: pause.disabled_till.clone(),
+    })
+}
+
+async fn manager_health(up: &Upstream, updates: Option<(&UpdateSource, &str)>) -> HealthOutcome {
     if !up.configured() {
         return HealthOutcome::NotConfigured;
     }
@@ -555,7 +606,10 @@ async fn manager_health(
                 }
                 let code = if available_notice {
                     HealthIssueCode::UpdateAvailable
-                } else if source.contains("indexer") {
+                } else if matches!(
+                    source.as_str(),
+                    "indexerstatuscheck" | "indexerlongtermstatuscheck"
+                ) {
                     HealthIssueCode::IndexerUnavailable
                 } else if source.contains("downloadclient") {
                     HealthIssueCode::DownloadClientUnavailable
@@ -579,7 +633,9 @@ async fn manager_health(
                     code,
                     severity,
                     message: match code {
-                        HealthIssueCode::IndexerUnavailable => "An indexer needs attention.",
+                        HealthIssueCode::IndexerUnavailable => {
+                            "An indexer is unavailable after failed requests."
+                        }
                         HealthIssueCode::DownloadClientUnavailable => {
                             "A download client needs attention."
                         }
@@ -593,10 +649,27 @@ async fn manager_health(
                         HealthIssueCode::UpstreamHealth if source == "updatecheck" => {
                             "The service's update check needs attention."
                         }
+                        HealthIssueCode::UpstreamHealth if source.contains("indexer") => {
+                            "Check the service's indexer settings."
+                        }
                         _ => "The service reported a health issue.",
                     }
                     .into(),
+                    indexer_backoff: None,
                 });
+            }
+            // Only Prowlarr owns these endpoints. Optional detail cannot turn a
+            // working manager into a failed connection or hold up the next poll.
+            if updates.is_some()
+                && let Some(issue) = issues
+                    .iter_mut()
+                    .find(|i| i.code == HealthIssueCode::IndexerUnavailable)
+            {
+                issue.indexer_backoff =
+                    tokio::time::timeout(Duration::from_secs(1), indexer_backoff(up))
+                        .await
+                        .ok()
+                        .flatten();
             }
             if issues.is_empty() {
                 HealthOutcome::Healthy

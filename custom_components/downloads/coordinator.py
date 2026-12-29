@@ -80,6 +80,12 @@ class DownloadsCoordinator(DataUpdateCoordinator[HealthSnapshot]):
         now = now_ms()
         expiries = [item.expires_at for item in data.readiness]
         expiries.extend(item.expires_at for item in data.components if item.expires_at is not None)
+        expiries.extend(
+            int(issue.indexer_backoff.disabled_until.timestamp() * 1000)
+            for component in data.components
+            for issue in component.issues
+            if issue.indexer_backoff is not None
+        )
         future = [expiry for expiry in expiries if expiry > now]
         if future:
             self._cancel_expiry = async_call_later(
