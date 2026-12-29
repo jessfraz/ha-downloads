@@ -12,6 +12,7 @@ function healthDisclosures() {
   let connection = "unknown";
   let stackHealth = "unknown";
   let stackObserved = false;
+  let serviceNotices = 0;
   let connectionAlert = false;
   let stackAlert = false;
   let openedProtection = false;
@@ -40,19 +41,23 @@ function healthDisclosures() {
   });
 
   function render() {
-    // The two endpoints have independent lifetimes. A green shield needs
-    // both current readiness and a verified connection, in either order.
+    // Only blocking problems open the panel. Service notices still need
+    // a visible signal when both endpoints confirm downloads are ready.
     const alert = connection === "degraded" || stackHealth === "degraded";
     const ready = connection === "healthy" && stackHealth === "healthy";
-    const label = alert ? "Download stack needs attention" : ready ? "Download stack healthy"
-      : stackHealth === "unknown" ? (stackObserved ? "Download stack status stale" : "Download stack unavailable")
-      : "Download stack not verified";
-    toggle.dataset.state = alert ? "degraded" : ready ? "healthy" : "unknown";
+    const advisory = ready && serviceNotices > 0;
+    let label = "Download stack not verified";
+    if (alert) label = "Download stack needs attention";
+    else if (advisory) label = `Downloads ready. ${serviceNotices} ${serviceNotices === 1 ? "service needs" : "services need"} attention`;
+    else if (ready) label = "Download stack healthy";
+    else if (stackHealth === "unknown") label = stackObserved ? "Download stack status stale" : "Download stack unavailable";
+    toggle.dataset.state = alert ? "degraded" : advisory ? "advisory" : ready ? "healthy" : "unknown";
     toggle.title = label;
-    toggle.querySelector("use").setAttribute("href", alert ? "#icon-alert" : ready ? "#icon-shield" : "#icon-info");
+    toggle.querySelector("use").setAttribute("href", alert || advisory ? "#icon-alert" : ready ? "#icon-shield" : "#icon-info");
     document.getElementById("stack-health-label").textContent = label;
-    document.getElementById("stack-health-note").textContent = ready
-      ? "Requesting, downloading, and importing are available. Playback is checked separately."
+    document.getElementById("stack-health-note").textContent = advisory
+      ? "Downloads are available. Each request also checks its media manager."
+      : ready ? "Requesting, downloading, and importing are available. Playback is checked separately."
       : alert ? "Check the affected services. Each request also checks its media manager."
       : "Readiness couldn’t be verified. You can still browse. Requests need fresh checks.";
     if (connection === "degraded" && !connectionAlert) {
@@ -80,7 +85,12 @@ function healthDisclosures() {
   }
   return {
     connection(value) { connection = value; render(); },
-    stack(value, observed) { stackHealth = value; stackObserved = observed; render(); },
+    stack(value, observed, notices) {
+      stackHealth = value;
+      stackObserved = observed;
+      serviceNotices = notices;
+      render();
+    },
   };
 }
 const guidance = healthDisclosures();
@@ -1558,15 +1568,35 @@ const guidance = healthDisclosures();
     for (const readiness of value.readiness) setEvidenceDeadline(readiness, `operation:${readiness.operation}`, value.generated_at_unix_ms, readiness.expires_at_unix_ms, value, timing);
     return value;
   }
+  function componentMessage(observation, stale) {
+    if (stale) return observation.state === "never_checked" ? "Not checked" : "Status stale";
+    const { state, issues } = observation.outcome;
+    if (state !== "degraded") {
+      return { healthy: "Healthy", unavailable: "Unavailable", not_configured: "Not configured" }[state];
+    }
+    if (!Array.isArray(issues) || !issues.length) return "Needs attention";
+    const fallback = {
+      indexer_unavailable: "Indexer unavailable", download_client_unavailable: "Downloader unavailable",
+      storage_unavailable: "Storage unavailable", storage_low: "Storage low",
+      protection_unverified: "Protection unverified", checks_stale: "Checks stale", upstream_health: "Upstream needs attention",
+    };
+    return issues.map(({ code, message }) => {
+      if (typeof message === "string" && message.trim()) return message.trim().slice(0, 240);
+      return fallback[code] || "Check component settings";
+    }).join(" · ");
+  }
   function renderHealth() {
     const health = state.health;
+    let notices = 0;
     const rows = health ? health.components.map(({ component, observation }) => {
       const element = node("div", "stack-health-item"); element.append(node("strong", "", labels[component]));
       const stale = state.healthFailed || observation.state !== "observed" || observation.freshness === "stale" || !evidenceFresh(observation);
       const outcome = observation.state === "observed" ? observation.outcome.state : "never_checked";
-      element.dataset.state = stale ? "unknown" : outcome === "healthy" ? "healthy" : "degraded";
-      element.append(node("span", "", stale ? observation.state === "never_checked" ? "Not checked" : "Status stale" : ({ healthy: "Healthy", degraded: "Needs attention", unavailable: "Unavailable", not_configured: "Not configured" })[outcome]));
-      if (!stale && outcome === "degraded" && Array.isArray(observation.outcome.issues)) element.append(node("span", "", observation.outcome.issues.map((issue) => typeof issue.message === "string" && issue.message.trim() ? issue.message.trim().slice(0, 240) : ({ indexer_unavailable: "Indexer unavailable", download_client_unavailable: "Downloader unavailable", storage_unavailable: "Storage unavailable", storage_low: "Storage low", protection_unverified: "Protection unverified", checks_stale: "Checks stale", upstream_health: "Upstream needs attention" })[issue.code] || "Check component settings").join(" · ")));
+      // An optional service that hasn't been set up isn't a failed check.
+      const issue = outcome === "degraded" || outcome === "unavailable";
+      if (stale || issue) notices++;
+      element.dataset.state = stale ? "unknown" : issue ? "degraded" : outcome;
+      element.append(node("span", "", componentMessage(observation, stale)));
       return element;
     }) : [];
     by("stack-health-components").replaceChildren(...rows);
@@ -1574,7 +1604,7 @@ const guidance = healthDisclosures();
     const stale = state.healthFailed || readiness.length === 0 || readiness.some((r) => !evidenceFresh(r));
     const blocked = readiness.some((r) => r.state === "blocked");
     const tone = stale ? "unknown" : blocked ? "degraded" : "healthy";
-    guidance.stack(tone, Boolean(health));
+    guidance.stack(tone, Boolean(health), notices);
     by("stack-health-freshness").textContent = health ? `Snapshot received ${Math.max(0, Math.floor((performance.now() - responseTimings.get(health).receivedAt) / 1000))} seconds ago` : "Not verified";
     updateRequestButton();
   }
