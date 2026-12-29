@@ -6,6 +6,11 @@ SABnzbd downloads through a Gluetun VPN. The downloader waits for the VPN,
 firewall, and DNS checks to pass. SABnzbd's **Start paused** setting controls the
 queue after an app restart; its default allows downloads to resume automatically.
 
+Search keeps the last twelve titles opened in this tab until you clear them
+or reload. Reopening a poster checks current details. Library groups titles
+by status when filtered. Activity shows transfers separately from imports;
+neither a completed download nor a Plex check proves playback.
+
 Optional Transmission support adds torrents inside the same protected network
 namespace. It uses the same VPN, firewall and DNS, not a separate proxy-only
 route. Enable it in the app's `torrents` options with dedicated RPC credentials.

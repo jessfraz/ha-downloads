@@ -11,6 +11,7 @@ function healthDisclosures() {
   const summary = protection.querySelector(":scope > summary");
   let connection = "unknown";
   let stackHealth = "unknown";
+  let stackObserved = false;
   let connectionAlert = false;
   let stackAlert = false;
   let openedProtection = false;
@@ -39,6 +40,21 @@ function healthDisclosures() {
   });
 
   function render() {
+    // The two endpoints have independent lifetimes. A green shield needs
+    // both current readiness and a verified connection, in either order.
+    const alert = connection === "degraded" || stackHealth === "degraded";
+    const ready = connection === "healthy" && stackHealth === "healthy";
+    const label = alert ? "Download stack needs attention" : ready ? "Download stack healthy"
+      : stackHealth === "unknown" ? (stackObserved ? "Download stack status stale" : "Download stack unavailable")
+      : "Download stack not verified";
+    toggle.dataset.state = alert ? "degraded" : ready ? "healthy" : "unknown";
+    toggle.title = label;
+    toggle.querySelector("use").setAttribute("href", alert ? "#icon-alert" : ready ? "#icon-shield" : "#icon-info");
+    document.getElementById("stack-health-label").textContent = label;
+    document.getElementById("stack-health-note").textContent = ready
+      ? "Requesting, downloading, and importing are available. Playback is checked separately."
+      : alert ? "Check the affected services. Each request also checks its media manager."
+      : "Readiness couldn’t be verified. You can still browse. Requests need fresh checks.";
     if (connection === "degraded" && !connectionAlert) {
       connectionAlert = true;
       openedProtection = !protection.open;
@@ -50,11 +66,11 @@ function healthDisclosures() {
       }
       openedProtection = connectionAlert = false;
     }
-    if ((connection === "degraded" || stackHealth === "degraded") && !stackAlert) {
+    if (alert && !stackAlert) {
       stackAlert = true;
       openedStack = stack.hidden;
       setStack(true);
-    } else if (connection === "healthy" && stackHealth === "healthy" && stackAlert) {
+    } else if (ready && stackAlert) {
       if (openedStack) {
         if (stack.contains(document.activeElement)) toggle.focus();
         setStack(false);
@@ -64,7 +80,7 @@ function healthDisclosures() {
   }
   return {
     connection(value) { connection = value; render(); },
-    stack(value) { stackHealth = value; render(); },
+    stack(value, observed) { stackHealth = value; stackObserved = observed; render(); },
   };
 }
 const guidance = healthDisclosures();
@@ -224,7 +240,7 @@ const guidance = healthDisclosures();
     const queuePaused = status.downloader.paused === true;
     const modulesUnavailable = status.health?.reasons.includes("downloader_modules_unavailable") === true;
     const message = status.message.slice(0, 1000);
-    guidance.connection(ready ? "healthy" : setup || stopping || failed || status.state === "degraded" ? "degraded" : "unknown");
+    guidance.connection(ready ? "healthy" : setup || stopping || failed || status.state === "degraded" || status.state === "ready" ? "degraded" : "unknown");
 
     byId("setup").hidden = !setup;
     byId("connection-help").hidden = true;
@@ -578,15 +594,16 @@ const guidance = healthDisclosures();
   function selectMedia(media) {
     if (validIdentity(media)) navigate({ ...state.route, target: titleTarget(media) }, false, document.activeElement?.id);
   }
-  function linkedHeading(view, label, target, id) {
-    const heading = node("h3");
+  function titleLink(view, label, target, id) {
     const route = parseRoute(routePath({ view, status: state.libraryFilter, target }));
-    if (!route) {
-      heading.textContent = label;
-      return heading;
-    }
-    const link = node("a", "media-title-link", label);
+    const title = node("h3", "", label);
+    title.id = `${id}-title`;
+    const copy = node("div", "media-row-copy");
+    copy.append(title);
+    const link = route ? node("a", "media-title-link") : node("div");
+    if (!route) return { link, copy, title };
     link.id = id;
+    link.setAttribute("aria-labelledby", title.id);
     rowRoutes.set(link, route);
     link.href = navigation.url(route);
     link.addEventListener("click", event => {
@@ -594,8 +611,7 @@ const guidance = healthDisclosures();
       event.preventDefault();
       navigate(route, false, link.id);
     });
-    heading.append(link);
-    return heading;
+    return { link, copy, title };
   }
 
   function requestKey() {
@@ -726,36 +742,70 @@ const guidance = healthDisclosures();
     }
   }
   const posters = createImageLoader();
-  function poster(media, extraClass) {
+  function poster(media, available = media.poster != null) {
     const placeholder = node("span", "media-poster-placeholder"); placeholder.setAttribute("aria-hidden", "true");
     const glyph = document.createElementNS("http://www.w3.org/2000/svg", "svg"), use = document.createElementNS("http://www.w3.org/2000/svg", "use");
     glyph.setAttribute("class", "icon"); use.setAttribute("href", media.kind === "movie" ? "#icon-movie" : "#icon-tv"); glyph.append(use); placeholder.append(glyph);
     // Artwork is served through the local, identity-bound endpoint.
-    const source = media.poster == null ? null : `api/v1/artwork/${media.kind}/${idOf(media)}/poster`;
+    const source = available ? `api/v1/artwork/${media.kind}/${idOf(media)}/poster` : null;
     const frame = posters.frame({source, alt: "", placeholder: () => placeholder});
     frame.className = "media-poster";
-    if (extraClass) frame.classList.add(extraClass);
+    frame.dataset.mediaIdentity = identity(media);
     return frame;
   }
+  // This tab only. Keep a route and display metadata, never a cached
+  // request decision or a potentially outdated download state.
+  let recent = [];
+  function rememberTitle(media) {
+    const { kind, tmdb_id, tvdb_id, title, year, poster } = media;
+    recent = [{ kind, tmdb_id, tvdb_id, title, year, poster },
+      ...recent.filter(item => identity(item) !== identity(media))].slice(0, 12);
+    if (!state.query) state.searchScope = null;
+  }
   function renderCards() {
-    by("search-results").replaceChildren(...state.search.map((media) => {
+    const browsing = !state.query;
+    const titles = browsing
+      ? recent.filter(item => state.kind === "all" || state.kind === item.kind)
+      : state.search;
+    if (browsing) {
+      by("search-results-label").textContent = titles.length ? "Recently viewed" : "";
+      by("search-empty").textContent = state.kind === "series" ? "Search by title to choose individual seasons."
+        : state.kind === "movie" ? "Search by title to request a movie."
+        : "Search by title to request a movie or choose TV seasons.";
+    }
+    by("clear-recent").hidden = !browsing || !titles.length;
+    by("search-results").replaceChildren(...titles.map((media) => {
       const element = button("", "media-card", () => selectMedia(media));
       element.id = `media-card-${media.kind}-${idOf(media)}`; element.dataset.mediaIdentity = identity(media);
       element.setAttribute("aria-label", `${media.title}, ${media.year || "year unknown"}, ${media.kind === "movie" ? "movie" : "TV show"}`);
       element.setAttribute("aria-pressed", String(state.selected !== null && identity(state.selected) === identity(media)));
       element.append(poster(media), node("span", "media-card-title", media.title), node("span", "media-card-meta", `${media.year || "Year unknown"} · ${media.kind === "movie" ? "Movie" : "TV show"}`));
-      if (media.library.state === "managed") element.append(node("span", "media-card-state", acquisitionLabel(media.acquisition)));
+      if (!browsing && media.library.state === "managed") {
+        const label = acquisitionLabel(media.acquisition);
+        const status = node("span", "media-card-state", label);
+        status.id = `${element.id}-state`;
+        element.setAttribute("aria-describedby", status.id);
+        element.append(status);
+        const progress = progressElement(media.acquisition);
+        if (progress) element.append(progress);
+      }
       return element;
     }));
     by("search-results-count").textContent = state.search.length ? `${state.search.length} ${state.search.length === 1 ? "title" : "titles"}${state.searchNext ? "+" : ""}` : "";
-    by("search-empty").hidden = state.search.length > 0;
+    by("search-empty").hidden = titles.length > 0;
     by("search-more").hidden = !state.searchNext;
   }
+  by("clear-recent").addEventListener("click", () => {
+    recent = [];
+    renderCards();
+    by("media-query").focus();
+    announce("Recently viewed titles cleared.");
+  });
   async function search(append = false) {
     clearTimeout(searchTimer); state.searchAbort?.abort();
     const version = ++state.searchVersion;
     const query = by("media-query").value.trim(); state.query = query;
-    if (!query) { state.search = []; state.searchNext = null; state.searchScope = `${state.kind}:${query}`; notice("search-notice", ""); by("search-results-label").textContent = "Search movies and TV"; by("search-empty").textContent = "Find something worth staying in for."; renderCards(); return; }
+    if (!query) { state.search = []; state.searchNext = null; state.searchScope = `${state.kind}:${query}`; notice("search-notice", ""); renderCards(); return; }
     const controller = new AbortController(); state.searchAbort = controller;
     by("search-results-label").textContent = "Searching…"; by("search-empty").textContent = "Searching your media managers…";
     if (!append) { state.search = []; state.searchNext = null; renderCards(); }
@@ -957,6 +1007,7 @@ const guidance = healthDisclosures();
       feedback.dataset.tone = submissionTone(state.detailRequest);
       children.push(feedback);
     }
+    if (target.kind === "download" && state.download) children.push(...downloadChildren());
     if (media) {
       const transferOnly = target.kind === "download" && state.download
         && ["unknown", "not_requested"].includes(media.acquisition.state);
@@ -972,8 +1023,8 @@ const guidance = healthDisclosures();
       }
     }
     if (state.titleIssue) children.push(detailWarning("Title information is unavailable. Download information is shown separately when it can be verified."));
-    if (state.download) children.push(...downloadChildren());
-    else if (state.downloadIssue && !state.detailError) children.push(detailWarning("Download activity could not be fully verified. The title status above is separate from queue completion."));
+    if (target.kind !== "download" && state.download) children.push(...downloadChildren());
+    else if (!state.download && state.downloadIssue && !state.detailError) children.push(detailWarning("Download activity could not be fully verified. The title status above is separate from queue completion."));
     addDeletionAction(children, media);
     container.replaceChildren(...children);
     if (previousFocus) (by(previousFocus) || by("media-close")).focus({ preventScroll: true });
@@ -1105,6 +1156,7 @@ const guidance = healthDisclosures();
     } finally {
       if (version === state.selectedVersion) state.detailLoadingVersion = null;
       if (current()) {
+        if (state.detailBusy && state.detailVerified && state.selected) rememberTitle(state.selected);
         state.detailBusy = false; renderDetail(); updateCardSelection();
         if (target.kind === "title" && state.detailVerified) await refreshScopedHealth();
       }
@@ -1199,7 +1251,12 @@ const guidance = healthDisclosures();
     if (acquisition.state !== "downloading" || acquisition.total_bytes === 0) return null;
     const percent = Math.min(100, Math.max(0, Math.round(acquisition.completed_bytes / acquisition.total_bytes * 100)));
     const progress = node("div", "media-progress"); progress.setAttribute("role", "progressbar"); progress.setAttribute("aria-label", lastSeen ? "Last seen download progress" : "Download progress"); progress.setAttribute("aria-valuenow", String(percent)); progress.setAttribute("aria-valuemin", "0"); progress.setAttribute("aria-valuemax", "100");
-    const fill = node("span"); fill.style.width = `${percent}%`; progress.append(fill); return progress;
+    const fill = node("span"); fill.style.width = `${percent}%`; progress.append(fill);
+    const label = node("span", "", `${percent}%`);
+    label.setAttribute("aria-hidden", "true");
+    const line = node("div", "progress-line");
+    line.append(progress, label);
+    return line;
   }
   const libraryLabels = {
     imported: "Imported", partial: "Partially imported", in_progress: "In progress",
@@ -1225,30 +1282,27 @@ const guidance = healthDisclosures();
   function updateLibraryCard(key, media, status, lead) {
     let card = libraryCards.get(key);
     if (!card) {
-      const row = node("article", "media-row kit-record-row kit-status-row");
-      const copy = node("div", "media-row-copy kit-row-copy");
-      const heading = linkedHeading("library", media.title, titleTarget(media), `library-${media.kind}-${idOf(media)}-details`);
-      const link = heading.querySelector("a");
-      const title = node("span", "", media.title);
+      const row = node("article", "library-title");
+      const {link, copy, title} = titleLink("library", media.title, titleTarget(media), `library-${media.kind}-${idOf(media)}-details`);
       const review = node("span", "library-review", "Review details");
-      if (link) {
-        title.id = `${link.id}-title`;
-        heading.setAttribute("aria-labelledby", title.id);
-        link.replaceChildren(title, " ", review);
-      } else heading.replaceChildren(title);
+      review.id = `${link.id}-review`;
       const metadata = node("p");
-      const badge = node("span", "kit-row-status kit-status-badge library-status");
-      copy.append(heading, metadata);
-      row.append(poster(media, "kit-row-media"), copy, badge);
-      card = {row, copy, title, review, metadata, badge, artwork: media.poster};
+      const badge = node("span", "library-status");
+      badge.id = `${link.id}-status`;
+      link.setAttribute("aria-describedby", badge.id);
+      copy.append(metadata);
+      link.append(poster(media), copy, badge, review);
+      row.append(link);
+      card = {row, copy, link, title, review, metadata, badge, artwork: media.poster};
       libraryCards.set(key, card);
     }
     if (card.artwork !== media.poster) {
-      card.row.firstElementChild.replaceWith(poster(media, "kit-row-media"));
+      card.link.firstElementChild.replaceWith(poster(media));
       card.artwork = media.poster;
     }
     card.title.textContent = media.title;
     card.review.hidden = !lead;
+    card.link.setAttribute("aria-labelledby", lead ? `${card.title.id} ${card.review.id}` : card.title.id);
     card.row.classList.toggle("kit-lead", lead);
     card.metadata.textContent = `${media.year || "Year unknown"} · ${media.kind === "movie" ? "Movie" : "TV show"}`;
     const progress = progressElement(media.acquisition, state.libraryStale.has(media.kind === "movie" ? "radarr" : "sonarr"));
@@ -1353,11 +1407,23 @@ const guidance = healthDisclosures();
         by("library-list").setAttribute("aria-busy","false");
         setButtonBusy(more, false);
         if (focusMore && [document.body, more].includes(document.activeElement)) {
-          const link = libraryCards.get(firstAdded)?.heading.firstElementChild;
-          (link ?? (more.hidden ? by("library-tab") : more)).focus({preventScroll: true});
+          const link = libraryCards.get(firstAdded)?.link;
+          (link ?? (more.hidden ? by("library-tab") : more)).focus();
         }
       }
     }
+  }
+  // Queue and import records identify a title even when Search and Library
+  // haven't been visited. Reuse its artwork while transfer progress changes.
+  function activityRow(label, target, linkId, reference, media) {
+    const previous = by(linkId)?.querySelector(".media-poster");
+    const {link, copy} = titleLink("activity", label, target, linkId);
+    link.classList.add("media-row");
+    link.append(previous?.dataset.mediaIdentity === identity(reference)
+      ? previous : poster(reference, !media || media.poster != null), copy);
+    const article = node("article");
+    article.append(link);
+    return {article, row: link, copy};
   }
   function renderActivity() {
     const signature = JSON.stringify([state.queue, state.requests, state.imports, state.queueNext, state.requestsNext, state.importsNext, state.pending, [...state.queueStale], [...state.importsStale], [...state.library.values()], state.search]);
@@ -1367,20 +1433,19 @@ const guidance = healthDisclosures();
     const queuedIdentities = new Set(state.queue.map((q) => identity(q.media)));
     const queueRows = state.queue.map((item) => {
       const media = state.library.get(identity(item.media)) || state.search.find((m) => identity(m) === identity(item.media));
-      const row = node("article", "media-row");
-      if (media) row.append(poster(media));
-      const copy = node("div", "media-row-copy");
-      copy.append(linkedHeading("activity", item.title, {kind: "download", id: item.id}, queueActionId(item.id)));
+      const {article, row, copy} = activityRow(item.title, {kind: "download", id: item.id},
+        queueActionId(item.id), item.media, media);
       if (item.episode) copy.append(node("p", "", `Season ${item.episode.season}, episode ${item.episode.number}`));
       const progress = progressElement(item.acquisition, state.queueStale.has(item.media.kind === "movie" ? "radarr" : "sonarr")); if (progress) copy.append(progress);
-      row.append(copy, node("span", "media-row-state", staleAcquisitionLabel(item.acquisition, item.media.kind, state.queueStale))); return row;
+      row.append(node("span", "media-row-state", staleAcquisitionLabel(item.acquisition, item.media.kind, state.queueStale))); return article;
     });
     const requestRows = [...state.requests].sort((a, b) => b.created_at_unix_ms - a.created_at_unix_ms).filter((record) => !queuedIdentities.has(identity(record.input))).map((record) => {
       const media = state.library.get(identity(record.input)) || state.search.find((m) => identity(m) === identity(record.input)) || (state.selected && identity(state.selected) === identity(record.input) ? state.selected : null);
-      const row = node("article", "media-row"); const copy = node("div", "media-row-copy");
       const label = media?.title || `${record.input.kind === "movie" ? "Movie" : "TV"} request ${idOf(record.input)}`;
-      copy.append(linkedHeading("activity", label, {kind: "request", id: record.id.toLowerCase()}, `activity-request-${record.id}-details`), node("p", "", recordFeedback(record)));
-      row.append(copy, node("span", "media-row-state", ({ pending: "Accepted", applying: "Applying request", applied: "Request applied", reconciling: "Checking outcome", failed: "Needs attention" })[record.submission.state])); return row;
+      const {article, row, copy} = activityRow(label, {kind: "request", id: record.id.toLowerCase()},
+        `activity-request-${record.id}-details`, record.input, media);
+      copy.append(node("p", "", recordFeedback(record)));
+      row.append(node("span", "media-row-state", ({ pending: "Accepted", applying: "Applying request", applied: "Request applied", reconciling: "Checking outcome", failed: "Needs attention" })[record.submission.state])); return article;
     });
     const unresolved = [];
     if (state.pending && !state.pending.id) {
@@ -1393,10 +1458,9 @@ const guidance = healthDisclosures();
     const completedRows = [...state.imports].sort((a, b) => Date.parse(b.imported_at) - Date.parse(a.imported_at) || a.id.localeCompare(b.id)).map((item) => {
       const media = state.library.get(identity(item.media)) || state.search.find((title) => identity(title) === identity(item.media));
       const stale = state.importsStale.get(item.manager);
-      const row = node("article", "media-row completed-row"); if (media) row.append(poster(media));
-      const copy = node("div", "media-row-copy");
       // An import identifies past activity; its link opens the canonical title.
-      copy.append(linkedHeading("activity", item.title, titleTarget(item.media), `completed-${item.id.replace(":", "-")}-details`));
+      const {article, row, copy} = activityRow(item.title, titleTarget(item.media),
+        `completed-${item.id.replace(":", "-")}-details`, item.media, media);
       copy.append(node("p", "", `${item.episode ? `Season ${item.episode.season}, episode ${item.episode.number} · ` : ""}Imported ${dateLabel(item.imported_at)}`));
       copy.append(node("p", "", `Quality: ${qualityLabel(item.quality)}`));
       const prefix = stale ? "Last seen · " : "";
@@ -1404,7 +1468,8 @@ const guidance = healthDisclosures();
       const plex = item.plex.state === "verified" ? "Plex library: verified" : item.plex.state === "not_configured" ? "Plex library: not configured" : `Plex library: ${item.plex.state === "unavailable" ? "unavailable" : "not verified"} (${plexReason})`;
       const subtitles = item.subtitles.state === "verified" ? `Subtitles: verified${item.subtitles.languages.length ? ` (${item.subtitles.languages.join(", ")})` : ""}` : item.subtitles.state === "missing" ? "Subtitles: not found" : `Subtitles: not verified (${item.subtitles.reason === "plex_unverified" ? "Plex library unverified" : "stream information unavailable"})`;
       copy.append(node("p", "completed-evidence", prefix + plex), node("p", "completed-evidence", prefix + subtitles));
-      row.append(copy, node("span", "media-row-state", stale ? `Last seen: Imported · ${labels[item.manager]} ${stale === "partial" ? "results partial" : "unavailable"}` : "Imported")); return row;
+      if (stale) row.append(node("span", "media-row-state", `Last seen: Imported · ${labels[item.manager]} ${stale === "partial" ? "results partial" : "unavailable"}`));
+      return article;
     });
     by("completed-list").replaceChildren(...completedRows);
     by("completed-empty").hidden = completedRows.length > 0;
@@ -1509,11 +1574,8 @@ const guidance = healthDisclosures();
     const stale = state.healthFailed || readiness.length === 0 || readiness.some((r) => !evidenceFresh(r));
     const blocked = readiness.some((r) => r.state === "blocked");
     const tone = stale ? "unknown" : blocked ? "degraded" : "healthy";
-    guidance.stack(tone);
-    by("stack-health-toggle").dataset.state = tone;
-    by("stack-health-label").textContent = stale ? health ? "Download stack status stale" : "Download stack unavailable" : blocked ? "Download stack needs attention" : "Download stack healthy";
+    guidance.stack(tone, Boolean(health));
     by("stack-health-freshness").textContent = health ? `Snapshot received ${Math.max(0, Math.floor((performance.now() - responseTimings.get(health).receivedAt) / 1000))} seconds ago` : "Not verified";
-    by("stack-health-note").textContent = stale ? "Current readiness cannot be confirmed. Browsing remains available; requests require fresh target-specific checks." : blocked ? "Some operations need attention. Requests use the checks for their media manager; optional services do not block unrelated work." : "Requesting, downloading, and importing are available. Playback is checked separately.";
     updateRequestButton();
   }
   async function refreshHealth() {
@@ -1523,6 +1585,7 @@ const guidance = healthDisclosures();
   }
   function changeView(view) { navigate({ view, kind: state.kind, status: state.libraryFilter, target: null }); }
   function showView(view) {
+    if (view !== state.view) window.scrollTo(0, 0);
     state.view = view;
     for (const name of ["search", "library", "activity"]) { by(`${name}-tab`).setAttribute("aria-selected", String(name === view)); by(`${name}-tab`).tabIndex = name === view ? 0 : -1; by(`${name}-panel`).hidden = name !== view; }
     if (view === "library" && !state.libraryLoaded) loadLibrary();

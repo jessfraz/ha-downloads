@@ -109,7 +109,10 @@ async function refresh(page) {
 test("first run explains setup and keeps the downloader closed", async (t) => {
   const { page, fixture } = await panel(t, setupStatus());
   await heading(page, "Set up your VPN");
-  await heading(page, "A private connection comes first");
+  await heading(page, "Connect Downloads to your VPN");
+  const instructions = await page.locator("#setup").boundingBox();
+  const checks = await page.getByRole("heading", {name: "System health"}).boundingBox();
+  assert.ok(instructions.y + instructions.height <= checks.y);
   assert.match(await page.locator("#setup").innerText(), /Configuration/);
   assert.match(await page.locator("#setup").innerText(), /Save, then restart/);
   assert.equal(await page.locator("iframe").count(), 0);
@@ -165,6 +168,10 @@ test("a running process never overrides a missing tunnel or protection proof", a
     await refresh(page);
     await heading(page, "Downloads unavailable");
     assert.equal(await page.locator("iframe").count(), 0);
+    await page.clock.runFor(1100);
+    assert.notEqual(await page.locator("#stack-health-toggle").getAttribute("data-state"), "healthy");
+    assert.doesNotMatch(await page.locator("#stack-health-label").innerText(), /healthy/i);
+    assert.doesNotMatch(await page.locator("#stack-health-note").innerText(), /importing are available/i);
     fixture.status.protection[check] = "failed";
     await refresh(page);
     await heading(page, "Protection check failed");
