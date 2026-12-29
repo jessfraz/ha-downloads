@@ -190,7 +190,8 @@ test("mobile detail modal, theme, keyboard tabs, and true imported labels remain
   await capture(page, "downloads-media-mobile-detail.png");
   await closeDetails(page);
   await page.getByRole("tab", { name: "Search", exact: true }).focus(); await page.keyboard.press("ArrowRight");
-  await page.getByRole("heading", { name: "Your library" }).waitFor();
+  await page.getByRole("tabpanel", { name: "Library" }).waitFor();
+  assert.equal(await page.getByRole("tab", {name: "Library", selected: true}).evaluate(tab => tab === document.activeElement), true);
   await page.setViewportSize({ width: 320, height: 850 }); assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
   await page.setViewportSize({ width: 1100, height: 900 }); await page.getByRole("tab", { name: "Search", exact: true }).click();
   await page.getByRole("button", { name: "Primer, 2004, movie" }).click();
@@ -336,12 +337,17 @@ test("activity polling preserves focused actions for unchanged and changed progr
   fixture.queue = [{ id: "radarr:1", media: { kind: "movie", tmdb_id: 14337 }, title: "Primer", episode: null, acquisition: { state: "downloading", completed_bytes: 40, total_bytes: 100 } }];
   await page.getByRole("tab", { name: /Activity/ }).click();
   const action = page.locator("#activity-queue-radarr-1-details"); await action.focus();
+  const poster = await page.locator("#activity-list ha-kit-image-frame").elementHandle();
+  await page.locator("#activity-list").getByText("40%").waitFor();
   await page.clock.runFor(5001);
   assert.equal(await action.evaluate((element) => element === document.activeElement), true);
   fixture.queue[0].acquisition.completed_bytes = 50;
   await page.clock.runFor(5001);
   await page.waitForFunction(() => document.querySelector("#activity-list [role='progressbar']")?.getAttribute("aria-valuenow") === "50");
   assert.equal(await action.evaluate((element) => element === document.activeElement), true);
+  assert.equal(await poster.evaluate(element => element.isConnected), true);
+  await page.locator("#activity-list").getByText("50%").waitFor();
+  assert.deepEqual(fixture.artworkPaths, ["/api/hassio_ingress/browser-test/api/v1/artwork/movie/14337/poster"]);
 });
 
 test("recovery polling keeps its focused check action and selection moves desktop focus into detail", async (t) => {
@@ -1064,11 +1070,11 @@ test("library pagination preserves existing poster frames and focused rows on re
   const list = page.locator("#library-list");
   const first = list.locator("article").first();
   const poster = await first.locator("ha-kit-image-frame").elementHandle();
-  await page.locator("#library-more").click();
+  await page.locator("#library-more").press("Enter");
   const second = list.getByRole("link", {name: library[1].media.title});
   await second.waitFor();
   assert.equal(await poster.evaluate(frame => frame.isConnected), true);
-  await second.focus();
+  assert.equal(await second.evaluate(link => link === document.activeElement), true, "Load more should focus the first newly loaded title");
   const retained = await second.elementHandle();
   // Dispatch refresh without moving keyboard focus to the refresh button.
   const completed = page.waitForResponse(response => response.url().includes("library?") && new URL(response.url()).searchParams.has("page_token"));
@@ -1098,12 +1104,18 @@ for (const [size, viewport] of Object.entries({phone: {width: 390, height: 844},
       const waitingRow = list.getByRole("article").filter({hasText: "The Painted Ferry"});
       const titleBounds = await waitingRow.getByRole("heading").boundingBox();
       const statusBounds = await waitingRow.getByText("Waiting for a matching release", {exact: true}).boundingBox();
-      if (size === "phone") {
-        assert.ok(statusBounds.y >= titleBounds.y + titleBounds.height, "Status should sit below the title");
-        assert.ok(Math.abs(statusBounds.x - titleBounds.x) < 2, "Status and title should share a leading edge");
-      } else {
-        assert.ok(statusBounds.x >= titleBounds.x + titleBounds.width, "Wide rows should show status beside the title");
-      }
+      assert.ok(statusBounds.y >= titleBounds.y + titleBounds.height, "Status sits under the title");
+      assert.ok(Math.abs(statusBounds.x - titleBounds.x) < 2, "Status and title share a leading edge");
+      const posters = list.locator("ha-kit-image-frame");
+      const first = await posters.first().boundingBox();
+      const next = await posters.nth(1).boundingBox();
+      assert.ok(first.width >= 98 && first.height >= first.width * 1.4, "Artwork should be large enough to recognize");
+      assert.ok(next.x > first.x && next.y === first.y, "Library titles share a shelf");
+      const firstLink = list.getByRole("link", {name: media.title, exact: true});
+      assert.equal(await firstLink.evaluate(link => {
+        const poster = link.closest("article").querySelector("ha-kit-image-frame").getBoundingClientRect();
+        return document.elementFromPoint(poster.x + 8, poster.y + 8)?.closest("a") === link;
+      }), true, "Tapping the poster should open the title");
       const filterToggle = page.getByRole("button", {name: "Filters: All (6)"});
       if (size === "phone") {
         assert.equal(await filters.isVisible(), false, "Phone library starts with its status choices collapsed");
@@ -1113,9 +1125,7 @@ for (const [size, viewport] of Object.entries({phone: {width: 390, height: 844},
       const statusColors = new Set();
       for (const entry of library) {
         const row = list.getByRole("article").filter({has: page.getByRole("heading", {name: entry.media.title})});
-        const stripe = await row.evaluate(el => ({width: getComputedStyle(el).borderInlineStartWidth, color: getComputedStyle(el).borderInlineStartColor}));
-        assert.equal(stripe.width, "3px");
-        statusColors.add(stripe.color);
+        statusColors.add(await row.locator(".library-status").evaluate(el => getComputedStyle(el).color));
         assert.ok(await row.locator(".library-status").innerText());
       }
       assert.equal(statusColors.size, library.length);
@@ -1166,3 +1176,42 @@ for (const [size, viewport] of Object.entries({phone: {width: 390, height: 844},
     });
   }
 }
+
+test("search remembers recently opened titles in this tab only and rechecks a reopened title", async (t) => {
+  const {page, fixture} = await panel(t);
+  const query = page.getByRole("searchbox");
+  const recent = page.getByRole("heading", {name: "Recently viewed"});
+  await find(page, "Primer", "Primer, 2004, movie");
+  await page.getByRole("heading", {name: "Primer"}).waitFor();
+  await find(page, "Severance", "Severance, 2022, TV show");
+  await page.getByRole("heading", {name: "Severance"}).waitFor();
+  await closeDetails(page);
+  await query.fill("");
+  await page.clock.runFor(301);
+  await recent.waitFor();
+  const shelf = page.locator("#search-results");
+  const movieCard = shelf.getByRole("button", {name: /Primer/});
+  assert.equal(await shelf.getByRole("button").count(), 2);
+  assert.match(await shelf.getByRole("button").first().innerText(), /Severance/);
+  await page.getByRole("button", {name: "Movies", exact: true}).click();
+  assert.equal(await shelf.getByRole("button").count(), 1);
+  fixture.movieDetail = {...movie(), overview: "Updated synopsis."};
+  await movieCard.click();
+  await page.getByText("Updated synopsis.").waitFor();
+  await closeDetails(page);
+  assert.equal(await movieCard.evaluate(card => card === document.activeElement), true);
+  await page.getByRole("button", {name: "Clear recently viewed titles"}).click();
+  assert.equal(await recent.count(), 0);
+  assert.equal(await query.evaluate(input => input === document.activeElement), true);
+  await page.getByRole("button", {name: "All", exact: true}).click();
+  assert.equal(await shelf.getByRole("button").count(), 0);
+  await find(page, "Primer", "Primer, 2004, movie");
+  await page.getByText("Updated synopsis.").waitFor();
+  await closeDetails(page);
+  await page.reload();
+  await query.waitFor();
+  assert.equal(await recent.count(), 0);
+  assert.equal(await shelf.getByRole("button").count(), 0);
+  assert.deepEqual(fixture.posts, []);
+  assert.deepEqual(fixture.errors, []);
+});

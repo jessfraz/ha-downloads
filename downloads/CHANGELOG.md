@@ -1,3 +1,8 @@
+# 0.8.2
+
+- Start with search, browse titles by poster and show progress where work is
+  happening. Keep service problems and request controls easy to reach.
+
 # 0.8.1
 
 - Put Downloads navigation and status in one bar in Home Assistant. Keep
