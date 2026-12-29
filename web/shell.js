@@ -7,6 +7,7 @@ if (!(header instanceof HTMLElement) || !(footer instanceof HTMLElement) || !(re
   throw new Error("The app shell is unavailable.");
 }
 export const shell = mountAppShell({
+  viewBar: document.querySelector(".media-nav"),
   name: "Downloads",
   header,
   footer,

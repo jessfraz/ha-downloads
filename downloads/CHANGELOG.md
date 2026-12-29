@@ -1,3 +1,9 @@
+# 0.8.1
+
+- Put Downloads navigation and status in one bar in Home Assistant. Keep
+  search and media filters together in landscape and make their labels easier
+  to read.
+
 # 0.8.0
 
 - See why an import was reported, including quality changes, Plex verification
