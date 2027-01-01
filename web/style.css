@@ -223,13 +223,8 @@ p { line-height: 1.6; }
 .library-filters { margin-bottom:12px; }
 .library-filters button.kit-status-filter { background:none; border:0; color:var(--muted); border-radius:0; padding-inline:6px; }
 .library-filters button.kit-status-filter[aria-pressed="true"] { color:var(--ink); border-block-end:2px solid var(--accent); background:none; }
-#library-filter-toggle { display:none; }
-@media (max-width: 600px) {
-  #library-filter-toggle { display:inline-flex; align-items:center; border:0; padding-inline:0; margin:0 0 8px; }
-  #library-filter-toggle::after { content:""; width:7px; height:7px; transform:rotate(45deg); border:solid currentColor; border-width:0 1.5px 1.5px 0; margin:0 4px 4px 10px; }
-  #library-filter-toggle[aria-expanded="true"]::after { transform:rotate(225deg); margin-block:4px 0; }
-  #library-filter-toggle[aria-expanded="false"] + .library-filters { display:none; }
-}
+#library-options { border:0; padding:0; }
+#library-filter-toggle { color:var(--accent); margin-bottom:8px; }
 
 /* One focusable destination for the artwork, text, and transfer status. */
 .media-title-link { color:inherit; text-decoration:none; }

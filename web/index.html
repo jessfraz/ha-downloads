@@ -162,8 +162,10 @@
           </div>
         </section>
         <section id="library-panel" role="tabpanel" aria-labelledby="library-tab" hidden>
-          <button type="button" id="library-filter-toggle" class="media-secondary" aria-controls="library-filters" aria-expanded="false">Filters: All</button>
-          <div id="library-filters" class="library-filters" role="group" aria-label="Filter library by status"></div>
+          <details id="library-options" class="kit-disclosure">
+            <summary id="library-filter-toggle">Filters: All</summary>
+            <div id="library-filters" class="library-filters" role="group" aria-label="Filter library by status"></div>
+          </details>
           <p id="library-notice" class="media-notice" role="status" hidden></p>
           <div id="library-list" class="kit-gallery media-posters"></div>
           <p id="library-empty" class="media-empty">Loading your library…</p>
