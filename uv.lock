@@ -417,7 +417,7 @@ requires-dist = [
     { name = "rebulk", specifier = "==6.0.6" },
     { name = "requests", specifier = "==2.34.2" },
     { name = "requests-oauthlib", specifier = "==2.0.0" },
-    { name = "sabctools", specifier = "==9.6.3" },
+    { name = "sabctools", specifier = "==10.6.0" },
     { name = "sgmllib3k", specifier = "==1.0.0" },
     { name = "six", specifier = "==1.17.0" },
     { name = "tempora", specifier = "==5.13.0" },
@@ -768,18 +768,18 @@ wheels = [
 
 [[package]]
 name = "sabctools"
-version = "9.6.3"
+version = "10.6.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/6c/aa/3d415b13b5978e9d457bc1ec4d35e7701622bc697dd928ba6e5d30cb8432/sabctools-9.6.3.tar.gz", hash = "sha256:faacd20d5ec9111e39c81326ca1e49a2be2b24b95c13c28f82e3e7ac198c9129", size = 276739, upload-time = "2026-08-03T07:46:02.331Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/2a/61/a64db7fd512fa9e944c4faacb64bff506ad4f0d932ee16df266c7d7e2bc0/sabctools-10.6.0.tar.gz", hash = "sha256:d59805ad262158ce187791a5caaa041987a42d600f93e73db8cbe4154bb7e888", size = 10769575, upload-time = "2026-12-19T09:49:41.542Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ef/9e/dc790363afb203879870db39ec0291f94854291814e0f7d2bf58fbe3aa62/sabctools-9.6.3-cp312-cp312-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:0bdc5b4e3e5b65f3daa848f36b6b22131576bc9d58958d5f566766ba4a54f827", size = 287598, upload-time = "2026-08-03T07:44:46.807Z" },
-    { url = "https://files.pythonhosted.org/packages/e4/e0/baabd5353d4c50919a823688914c0b213250fae48d01845e855803dd8602/sabctools-9.6.3-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:3f65ff2c8eb3d209b868c687b5fc8d7a090f366e4d087253ed39771b8649c3d2", size = 657927, upload-time = "2026-08-03T07:44:48.375Z" },
-    { url = "https://files.pythonhosted.org/packages/44/a6/e2aeaf7ce02e7b6c106ca154818dd5e1e9f5f2deecb4b28b5111a7882f42/sabctools-9.6.3-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:262a18dea3ea2e748ed2a1466408459f2fdcbefc7ab4bda6a776b87968c5ca61", size = 1262216, upload-time = "2026-08-03T07:44:49.923Z" },
-    { url = "https://files.pythonhosted.org/packages/ac/f8/ba8d3da4d112958bd14ccb76b4113f7c38ed09c9524d1e83212f441e48a4/sabctools-9.6.3-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:e58ae95346972f554bf5909697b3dd30244f0099209d0aa8e939498901e70ec7", size = 1681055, upload-time = "2026-08-03T07:44:51.809Z" },
-    { url = "https://files.pythonhosted.org/packages/00/af/8dad0e4f8d961da8f5fa3a2ecdf005cd35e9d8c9204a393c833c19c55375/sabctools-9.6.3-cp313-cp313-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:d334177be0fb0ba4c0a7c0c85fc592e5cc792aa0748f5920560705da850380b9", size = 295364, upload-time = "2026-08-03T07:44:53.201Z" },
-    { url = "https://files.pythonhosted.org/packages/c4/d2/c271117677bce4098905144cf4c8d825475bc65e6e5cbdbbcf8fb6092936/sabctools-9.6.3-cp313-cp313-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:955a02ff3bad1833424b3b952d6cd2199f64c7d05c33f6946efb512dc3af8d54", size = 664708, upload-time = "2026-08-03T07:44:54.874Z" },
-    { url = "https://files.pythonhosted.org/packages/a6/b4/f4519bd4e28668392e9e7acdafd7c51e420f6e34e3020d959fe562a4271a/sabctools-9.6.3-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:03a8ab8ee7463ec54483e5c8f1673981de4819fb56533d47d634a071bafb55d7", size = 1265225, upload-time = "2026-08-03T07:44:56.561Z" },
-    { url = "https://files.pythonhosted.org/packages/45/03/bfb73f15a2358af3801afd3aa3a2716e977966d6897aac3824a793888194/sabctools-9.6.3-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:6a89f050d36cf5335fa93bed7354f29c0d6885c0e61c194f98489c9defe54b6b", size = 1683488, upload-time = "2026-08-03T07:44:58.418Z" },
+    { url = "https://files.pythonhosted.org/packages/6b/68/71fa1678491d0c3534878757c6f35002a915fabc3963757b545e6e79a455/sabctools-10.6.0-cp312-cp312-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:273d66962bbb1853c42c256e13076f32f9e8c42894320c752e9325b5422737d5", size = 595918, upload-time = "2026-12-19T09:49:16.552Z" },
+    { url = "https://files.pythonhosted.org/packages/e9/74/9c3dbc1a48ed6cdbbd5ad300dc91c837273c478024085261bcbf9dc0f4d1/sabctools-10.6.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:36a092a35fba4996cc109e2492c971a10061f7867be80df777e6f6c912a59f14", size = 752796, upload-time = "2026-12-19T09:49:17.815Z" },
+    { url = "https://files.pythonhosted.org/packages/26/9d/0194d410c791f7301cb75b02cfaacce82d486f0574de3af04d4e3804a4f9/sabctools-10.6.0-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:8cbeb9a8e915944435cf9a98d251f4581bc5a1c6fdb0444cfc4a8f09e803ab73", size = 1595764, upload-time = "2026-12-19T09:49:19.249Z" },
+    { url = "https://files.pythonhosted.org/packages/b3/e9/00222f2ed7b502e873ec693af7498eabe720cc9654a1a29fc944d860ff08/sabctools-10.6.0-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:f02da7a7994b1d3073209973e159ab7f55848f0ec16e907e074bbfb2fd171c22", size = 1793424, upload-time = "2026-12-19T09:49:20.355Z" },
+    { url = "https://files.pythonhosted.org/packages/b1/23/06f118d8bd188d6c0170a5c85adc28d51db2d123d409b96329e437c88a48/sabctools-10.6.0-cp313-cp313-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:aac60676f83fd44af8b43c1cd45f3773f4a6a1030c87783042becfd9178f49d2", size = 595841, upload-time = "2026-12-19T09:49:21.486Z" },
+    { url = "https://files.pythonhosted.org/packages/4e/f6/2e427c4d7b7df7afd872633c1a193d48e375c0b21654463a24ea278b7aa3/sabctools-10.6.0-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:ed6ac801b171952662970bce7578b0a98fb4a23ae42befae4a0278681d69337d", size = 752800, upload-time = "2026-12-19T09:49:22.726Z" },
+    { url = "https://files.pythonhosted.org/packages/bd/11/a52af8f316083f287a2c878931c0557c02b99b0b4e5306420395bcde4880/sabctools-10.6.0-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:dd0e6e0ef2fd8881a27bcd785fe88c3c3d7a30b3e758a71a341fca3c3dae57ea", size = 1595751, upload-time = "2026-12-19T09:49:24.288Z" },
+    { url = "https://files.pythonhosted.org/packages/59/fd/648b9b381b2b211674b034cc31341a1f66b4bcce72270e9f7def3ce8738c/sabctools-10.6.0-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:43c8e013a071fa6a92ae9222509556f33dd3d3804388b8884e9674adb5a663a8", size = 1793360, upload-time = "2026-12-19T09:49:25.546Z" },
 ]
 
 [[package]]
