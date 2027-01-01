@@ -1,3 +1,8 @@
+# 0.8.5
+
+- Expand library filters when there’s room. Keep the selected status and
+  keyboard focus when the screen narrows.
+
 # 0.8.4
 
 - Group indexer warnings in one repair instead of flagging each service. Show

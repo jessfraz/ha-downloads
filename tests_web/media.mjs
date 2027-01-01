@@ -918,11 +918,13 @@ test('the registered sidebar entry writes its selected library filter into the o
   await app.getByRole("tab", {name: "Library", exact: true}).click();
   const filters = app.getByRole("group", {name: "Filter library by status"});
   const toggle = app.locator("#library-filter-toggle");
-  if (await toggle.isVisible()) await toggle.click();
+  await app.locator("#library-filters [data-status-id='imported']").waitFor({state:"attached"});
+  if (!await filters.isVisible()) await toggle.click();
   await filters.getByRole("button", {name: "Imported (1)", exact: true}).click();
   await page.waitForURL(url => ["/f1c71000_downloads/library/status/imported", "/app/f1c71000_downloads/library/status/imported"].includes(url.pathname), {timeout: 5000});
   await page.reload();
-  if (await toggle.isVisible()) await toggle.click();
+  await app.locator("#library-filters [data-status-id='imported']").waitFor({state:"attached"});
+  if (!await filters.isVisible()) await toggle.click();
   await app.getByRole("button", {name: "Imported (1)", exact: true, pressed: true}).waitFor();
   assert.deepEqual(fixture.posts, []);
 });
@@ -1180,6 +1182,27 @@ test("library pagination preserves existing poster frames and focused rows on re
   assert.equal(await list.locator("article").count(), 2);
 });
 
+test("folding the library keeps the focused status and its filtered results", async (t) => {
+  const cover = {width: 382, height: 580};
+  const {page} = await panel(t, {hash: "#/library", viewport: cover, library: sampleLibrary()});
+  const filters = page.getByRole("group", {name: "Filter library by status"});
+  const titles = page.locator("#library-list").getByRole("article");
+  await titles.nth(1).waitFor();
+  assert.equal(await filters.isVisible(), false);
+  await page.setViewportSize({width: 669, height: 867});
+  const waiting = filters.getByRole("button", {name: "Waiting (1)"});
+  await waiting.press("Enter");
+  await titles.nth(1).waitFor({state: "hidden"});
+  await titles.getByRole("heading", {name: "The Painted Ferry"}).waitFor();
+  assert.equal(await titles.count(), 1);
+  await page.setViewportSize(cover);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await filters.isVisible(), true, "The focused choice must not collapse");
+  assert.equal(await waiting.evaluate(el => el === document.activeElement), true);
+  assert.equal(await waiting.getAttribute("aria-pressed"), "true");
+  assert.equal(await titles.count(), 1);
+});
+
 for (const [size, viewport] of Object.entries({phone: {width: 390, height: 844}, desktop: {width: 1280, height: 900}})) {
   for (const colorScheme of ["light", "dark"]) {
     test(`library status filters, title details and cancellable delete review on ${size} in ${colorScheme}`, async (t) => {
@@ -1210,7 +1233,7 @@ for (const [size, viewport] of Object.entries({phone: {width: 390, height: 844},
         const poster = link.closest("article").querySelector("ha-kit-image-frame").getBoundingClientRect();
         return document.elementFromPoint(poster.x + 8, poster.y + 8)?.closest("a") === link;
       }), true, "Tapping the poster should open the title");
-      const filterToggle = page.getByRole("button", {name: "Filters: All (6)"});
+      const filterToggle = page.locator("summary", {hasText: "Filters: All (6)"});
       if (size === "phone") {
         assert.equal(await filters.isVisible(), false, "Phone library starts with its status choices collapsed");
         await filterToggle.press("Enter");
@@ -1232,7 +1255,7 @@ for (const [size, viewport] of Object.entries({phone: {width: 390, height: 844},
       await list.getByRole("heading", {name: "The Painted Ferry"}).waitFor();
       assert.equal(await list.getByRole("article").count(), 1);
       if (size === "phone") {
-        const active = page.getByRole("button", {name: "Filters: Waiting (1)"});
+        const active = page.locator("summary", {hasText: "Filters: Waiting (1)"});
         assert.equal(await filters.isVisible(), false);
         assert.equal(await active.evaluate(el => el === document.activeElement), true);
         await active.press("Enter");

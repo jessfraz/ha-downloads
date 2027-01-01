@@ -1,4 +1,4 @@
-import { createAppNavigation, createImageLoader, createStatusFilterGroup, dismissOnBackdrop, isPlainNavigationClick, readVisiblePages, setButtonBusy } from "./app-kit.js?v=__HA_KIT_ASSET_ID__";
+import { adaptDisclosure, createAppNavigation, createImageLoader, createStatusFilterGroup, dismissOnBackdrop, isPlainNavigationClick, readVisiblePages, setButtonBusy } from "./app-kit.js?v=__HA_KIT_ASSET_ID__";
 import { createLibraryDeletion } from "./library-deletion.js?v=__HA_APP_ASSET_ID__";
 import { shell } from "./shell.js?v=__HA_APP_ASSET_ID__";
 
@@ -1283,17 +1283,15 @@ const guidance = healthDisclosures();
     waiting: "Waiting", attention: "Needs attention", unverified: "Not verified",
   };
   const libraryTones = { imported: "success", partial: "partial", in_progress: "info", waiting: "warning", attention: "danger", unverified: "neutral" };
+  const libraryOptions = by("library-options");
   const filterToggle = by("library-filter-toggle");
-  filterToggle.addEventListener("click", () => {
-    const open = filterToggle.getAttribute("aria-expanded") === "true";
-    filterToggle.setAttribute("aria-expanded", String(!open));
-  });
+  adaptDisclosure(libraryOptions);
   const filters = createStatusFilterGroup(by("library-filters"), {
     label: "Filter library by status",
     onSelect: status => {
-      if (filterToggle.getClientRects().length) {
+      if (!libraryOptions.hasAttribute("data-kit-wide")) {
         filterToggle.focus({ preventScroll: true });
-        filterToggle.setAttribute("aria-expanded", "false");
+        libraryOptions.open = false;
       }
       if (status !== state.libraryFilter) navigate({ ...state.route, status, target: null });
     },
